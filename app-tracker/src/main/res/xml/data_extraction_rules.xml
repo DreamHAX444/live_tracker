@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="trace_tink_keyset_prefs.xml" />
+        <exclude domain="file" path="datastore/trace_auth_session.pb" />
+        <exclude domain="file" path="camera_cache/" />
+        <exclude domain="database" path="trace.db" />
+        <exclude domain="database" path="trace.db-wal" />
+        <exclude domain="database" path="trace.db-shm" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="trace_tink_keyset_prefs.xml" />
+        <exclude domain="file" path="datastore/trace_auth_session.pb" />
+        <exclude domain="file" path="camera_cache/" />
+        <exclude domain="database" path="trace.db" />
+        <exclude domain="database" path="trace.db-wal" />
+        <exclude domain="database" path="trace.db-shm" />
+    </device-transfer>
+</data-extraction-rules>

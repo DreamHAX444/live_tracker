@@ -1,14 +1,40 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.trace.android.application)
+}
+
+val localProperties =
+    Properties().apply {
+        val file = rootProject.file("local.properties")
+        if (file.isFile) {
+            file.inputStream().use(::load)
+        }
+    }
+
+fun localPropAsBuildConfigString(key: String): String {
+    val raw = localProperties.getProperty(key)?.trim().orEmpty()
+    val escaped = raw.replace("\\", "\\\\").replace("\"", "\\\"")
+    return "\"$escaped\""
 }
 
 android {
     namespace = "com.livetracker.tracker"
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     defaultConfig {
         applicationId = "com.livetracker.tracker"
         versionCode = 1
         versionName = "0.1.0"
+        buildConfigField("String", "SUPABASE_URL", localPropAsBuildConfigString("SUPABASE_URL"))
+        buildConfigField(
+            "String",
+            "SUPABASE_PUBLISHABLE_KEY",
+            localPropAsBuildConfigString("SUPABASE_PUBLISHABLE_KEY"),
+        )
     }
 }
 
@@ -18,4 +44,5 @@ dependencies {
     implementation(project(":core:data-supabase"))
     implementation(project(":core:data-local"))
     implementation(project(":core:navigation"))
+    implementation(libs.tink.android)
 }
