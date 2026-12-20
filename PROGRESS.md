@@ -1,5 +1,12 @@
 # PROGRESS.md — running log (newest at top)
 
+## 2026-12-20 — Phase 4 §2 OPEN question RESOLVED (plan only, NOT committed yet)
+
+- **Resolved:** `docs/phase-4-tracker-plan.md` §2 rewritten from **OPEN** to **RESOLVED** — headless tracker first-launch fleet binding uses existing Phase 2 Anonymous Auth + enrollment RPCs (`202612200002_core_identity_devices_enrollment.sql` + `202612200008_verifier_hardening_fixes.sql`), with zero new tables/RPCs, zero pairing flow/QR/login/UI, and no global CAPTCHA on `signInAnonymously`. The §2 design gate blocking `B1` is **now lifted**.
+- **Covered in §2:** exact RPC contract (all 6 RPCs + `0008` hardening), `UNENROLLED → PENDING → ENROLLED / REJECTED / EXPIRED / REVOKED` state machine, step-by-step `:bg` first-launch sequence, strict pre-approval silence + retry/backoff matrix, approve/reject/expiry/reinstall (`p_rebind_device_id`) outcomes, 30 sign-ins/h/IP rate-limit handling, Phase 5 controller contract, and **PROPOSED** wording update for `docs/final-plan.md` L18 (not edited).
+- **Files changed:** `docs/phase-4-tracker-plan.md`, `PROGRESS.md` (plan/docs only — no implementation code, no `features.json` flips, no commit/push).
+- **Gate:** `./scripts/verify-phase.sh` → **`GATE GREEN`** (`connectedDebugAndroidTest` SKIPPED — no device/emulator attached).
+
 ## 2026-12-20 — Phase 3f (Konsist + smoke CHECK 7 + gate tasks) complete — **Phase 3 COMPLETE** (NOT committed yet)
 
 - **Konsist architecture tests (`0.18.1` — already pinned in `gradle/libs.versions.toml`, no bump; Spotless dropped in favor of `ktlint-gradle` only):**

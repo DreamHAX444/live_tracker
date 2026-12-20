@@ -30,12 +30,98 @@ These decisions from [final-plan.md](file:///c:/Users/ZNS/Music/Live_Tracker/doc
 
 ---
 
-## 2. OPEN Design Question (Must Be Resolved Before B1 Implementation)
+## 2. Headless Fleet Binding on First Launch — **RESOLVED** (`B1` Gate Lifted)
 
-> **OPEN — Headless tracker → owner's fleet binding on first launch.**  
-> `final-plan.md` locks: tracker has **no account system, no pairing flow, and no UI**. Existing Phase 2 backend (`202612200002_core_identity_devices_enrollment.sql`) implements anonymous-auth enrollment RPCs (`open_enrollment_window`, `request_device_enrollment`, `approve_enrollment_request`).  
-> **Unresolved question:** How does a freshly installed headless tracker bind itself to the owner's fleet on first launch (e.g., auto-registration via anonymous auth + owner claims it from the controller Users page) without violating the "no pairing flow" decision or exposing an open auto-claim endpoint?  
-> **Decision gate:** Must be resolved and (if RPCs/RLS change) updated in `docs/api-contracts.md` / `supabase/migrations/` **before implementing B1**. This plan does **not** invent a binding mechanism.
+> **Status: RESOLVED (2026-12-20).** The §2 design gate blocking `B1` implementation is **now lifted**.  
+> **Zero new tables or RPCs required:** Existing Phase 2 backend ([202612200002_core_identity_devices_enrollment.sql](file:///c:/Users/ZNS/Music/Live_Tracker/supabase/migrations/202612200002_core_identity_devices_enrollment.sql) + hardening in [202612200008_verifier_hardening_fixes.sql](file:///c:/Users/ZNS/Music/Live_Tracker/supabase/migrations/202612200008_verifier_hardening_fixes.sql)) covers the full flow.  
+> **Binding decisions preserved:** No account system, no pairing code, no QR code, no login screen, no tracker UI, no auto-claim endpoint, no open registration, and **no global CAPTCHA** on `signInAnonymously` (headless tracker has no UI). `is_anonymous` is always verified server-side against `auth.users.is_anonymous`, never from a JWT claim.
+
+### 2.1 Existing Backend Contract (as implemented in Migrations `0002` + `0008`)
+
+- **Tables:**
+  - `public.enrollment_windows` — single open window (`idx_ew_single_open` where `closed_at IS NULL`), duration `60..600 s` (max 10 min), `max_devices` `1..10`, `approved_count <= max_devices`.
+  - `public.enrollment_requests` — `auth_user_id` UNIQUE (FK `auth.users` CASCADE), `pubkey_sha256` lowercase 64-hex, `manufacturer` (`<=64`), `model` (`<=64`), `os_version` (`<=32`), `app_version_code` (`>0`), `status IN ('PENDING','APPROVED','REJECTED','EXPIRED')`, `device_id`, `resolved_at`, `resolved_by`. Max **10 `PENDING`** per window.
+- **RPCs (`SECURITY DEFINER`, `SET search_path = ''`, lock order `enrollment_windows` → `enrollment_requests` per `0008`):**
+
+| RPC | Caller | Exact Parameters | Success Return (`jsonb`) | Domain Errors (`ok: false`) / Raises |
+|---|---|---|---|---|
+| `open_enrollment_window` | Owner | `(p_duration_seconds int = 600, p_max_devices smallint = 1)` | `{ ok: true, window_id, opened_at, expires_at, max_devices }` | `INVALID_DURATION`, `INVALID_MAX_DEVICES`; raises `UNAUTHENTICATED`, `FORBIDDEN_OWNER_ONLY` |
+| `close_enrollment_window` | Owner | `(p_window_id uuid)` | `{ ok: true, window_id, closed, expired_requests }` | raises `UNAUTHENTICATED`, `FORBIDDEN_OWNER_ONLY` |
+| `request_device_enrollment` | Anon tracker | `(p_pubkey_sha256 text, p_manufacturer text, p_model text, p_os_version text, p_app_version_code int)` | `{ ok: true, request_id, status: 'PENDING', short_code, expires_at }` or `{ ok: true, status: 'ALREADY_ENROLLED', device_id }` | `NOT_ANONYMOUS_TRACKER`, `INVALID_PUBKEY_HASH`, `INVALID_VERSION_CODE`, `DEVICE_REVOKED`, `ENROLLMENT_WINDOW_CLOSED`, `REQUEST_REJECTED_THIS_WINDOW`, `ENROLLMENT_QUEUE_FULL`; raises `UNAUTHENTICATED` |
+| `get_my_enrollment_status` | Anon tracker | `()` | `{ ok: true, status: 'NOT_REQUESTED'\|'PENDING'\|'APPROVED'\|'REJECTED'\|'EXPIRED', device_id, short_code }` | `NOT_ANONYMOUS_TRACKER` (`0008`); raises `UNAUTHENTICATED` |
+| `approve_enrollment_request` | Owner | `(p_request_id uuid, p_label text, p_rebind_device_id uuid = null)` | `{ ok: true, device_id, window_closed }` | `INVALID_LABEL`, `REQUEST_NOT_PENDING`, `ENROLLMENT_WINDOW_CLOSED`, `WINDOW_CAPACITY_REACHED`, `TARGET_NOT_ANONYMOUS`, `DEVICE_ALREADY_BOUND` (`0008`), `DEVICE_NOT_FOUND`; raises `UNAUTHENTICATED`, `FORBIDDEN_OWNER_ONLY` |
+| `reject_enrollment_request` | Owner | `(p_request_id uuid)` | `{ ok: true, request_id, status: 'REJECTED' }` | `REQUEST_NOT_PENDING`; raises `UNAUTHENTICATED`, `FORBIDDEN_OWNER_ONLY` |
+
+*(Reused via existing Phase 3 [SupabaseEnrollmentRepository.kt](file:///c:/Users/ZNS/Music/Live_Tracker/core/data-supabase/src/main/kotlin/com/livetracker/core/datasupabase/repository/SupabaseEnrollmentRepository.kt) and [Enrollment.kt](file:///c:/Users/ZNS/Music/Live_Tracker/core/domain/src/main/kotlin/com/livetracker/core/domain/model/Enrollment.kt).)*
+
+### 2.2 Enrollment State Machine (`:bg`)
+
+```text
+UNENROLLED ──(request_device_enrollment -> ok:PENDING)──► PENDING
+    ▲                                                        │
+    │                         ┌──────────────────────────────┼──────────────────────────────┐
+    │                         ▼                              ▼                              ▼
+    │                     ENROLLED                       REJECTED                        EXPIRED
+    │         (APPROVED / ALREADY_ENROLLED)     (blocked in same window)        (window closed/expired)
+    │                         │                              │                              │
+    │                         ▼                              └────(new window only)─────────┘
+    │                      REVOKED                                          │
+    │          (devices.revoked_at != null)                                 ▼
+    └─────────────(retry request_device_enrollment after backoff)───────────┘
+```
+
+### 2.3 First-Launch Sequence in `:bg` (Step by Step)
+
+1. **Keystore identity:** Generate (once) a non-exportable Android Keystore ECDSA keypair; compute lowercase 64-hex `pubkey_sha256` from the public key bytes.
+2. **Session check:** Read `EncryptedSessionStore`. If a valid or refreshable anonymous session exists, **skip step 3**.
+3. **Anonymous auth (once per install):** Under a single-flight `Mutex`, call `signInAnonymously()` and **immediately persist** the session into Tink-encrypted DataStore before any RPC call. (`auth.users.is_anonymous` is `true`; `handle_new_auth_user` skips creating a `profiles` row.)
+4. **Local status check:** If `enrolled_device_id` is already persisted locally, verify session health and proceed straight to `B6`/`B7`/`B12` (never re-request). Otherwise call `get_my_enrollment_status()`.
+5. **Request enrollment:** When status is `NOT_REQUESTED` or `EXPIRED` (or on retry after backoff), call `request_device_enrollment(...)` via `SupabaseEnrollmentRepository.requestEnrollment(...)` with:
+   - `p_pubkey_sha256` — lowercase 64-hex SHA-256 of Android Keystore ECDSA public key (existing column)
+   - `p_manufacturer` — `Build.MANUFACTURER` truncated to 64 chars (existing column)
+   - `p_model` — `Build.MODEL` truncated to 64 chars (existing column)
+   - `p_os_version` — Android release string truncated to 32 chars (existing column)
+   - `p_app_version_code` — positive `versionCode` (existing column)
+   - *Note:* `short_code` is **server-derived** (`upper(left(pubkey_sha256, 8))`) and returned by the RPC — never sent by the tracker.
+6. **Persist pending state:** Save `request_id` and `short_code` locally; remain in `PENDING` until approved.
+
+### 2.4 Pre-Approval Behaviour & Retry / Backoff Rules
+
+- **Strict silence before approval:** While `UNENROLLED`, `PENDING`, `REJECTED`, `EXPIRED`, or `REVOKED`, the tracker **must NOT** send location, publish to Private Broadcast, call `sync_location_batch`, send heartbeats, start any FGS, or appear in the fleet (`private.current_tracker_device_id()` returns `NULL` until `enrolled_at IS NOT NULL AND revoked_at IS NULL`).
+- **Retry / backoff matrix (always reuses the existing anonymous session):**
+  - `PENDING` (polling `get_my_enrollment_status()`): jittered backoff `15 s → 30 s → 60 s` cap while awake, or WorkManager check-in when idle/Doze, until status leaves `PENDING` or `expires_at` passes.
+  - `ENROLLMENT_WINDOW_CLOSED` (window not open yet or expired): **no tight loop** — schedule a 15-min jittered WorkManager check-in and retry `request_device_enrollment()`.
+  - `ENROLLMENT_QUEUE_FULL` (10 pending already in window): exponential backoff `60 s → 2 m → 5 m → 15 m` cap.
+  - `REQUEST_REJECTED_THIS_WINDOW`: stop retrying for this window; check via 15–30 min WorkManager check-in only (succeeds only after owner opens a **new** window).
+  - `DEVICE_REVOKED`: **terminal stop** — halt all enrollment/sync retries permanently for this `auth_user_id`.
+  - Daily `pg_cron` prunes unlinked anonymous `auth.users` older than 24 h; if a subsequent refresh returns user-not-found after >24 h offline/unapproved, clear the dead session and restart from step 2.
+
+### 2.5 Outcomes: Approve, Reject, Window Expiry, Reinstall
+
+- **Approve:** `get_my_enrollment_status()` returns `APPROVED` with `device_id`. Tracker persists `enrolled_device_id`, transitions to `ENROLLED`, enables `B1`/`B6`/`B7`/`B12`, and registers its FCM token via `register_device_push_token`.
+- **Reject:** `get_my_enrollment_status()` returns `REJECTED`. Migration `0008` blocks re-entering `PENDING` in the same window (`REQUEST_REJECTED_THIS_WINDOW`). Only a new window opened by the owner permits another request.
+- **Window expiry (no decision):** Closing a window, reaching `max_devices`, or opening a new window marks remaining `PENDING` requests `EXPIRED`. Tracker moves to `EXPIRED`, keeps its session, and retries `request_device_enrollment()` on the 15-min backoff once a new window is opened.
+- **Reinstall:** Uninstall wipes Tink DataStore and Android Keystore, so first launch generates a **new** `auth.uid()`, new `pubkey_sha256`, and new `short_code`. Owner opens a new 10-min window and decides:
+  - **Rebind** (`p_rebind_device_id = <old_device_id>`): preserves the existing `devices.id`, trail (`location_points`), `user_device_permissions`, and geofences; clears `revoked_at`, swaps `auth_user_id`, merges metadata, stamps `enrolled_at = now()`.
+  - **New row** (`p_rebind_device_id = null`): creates a fresh `devices` row with no prior trail or permissions.
+
+### 2.6 Handling the `signInAnonymously` Rate Limit (30 sign-ins/hour/IP)
+
+- Guarded by a single-flight `Mutex` in `:bg` so concurrent receivers/workers never double-call `signInAnonymously()`.
+- Persisted session is always checked first; `signInAnonymously()` is **never** called if a session exists (even when expired — refresh instead).
+- Session is persisted immediately before calling `request_device_enrollment()`, so all retries reuse the same `auth.uid()`.
+- On HTTP `429` / rate-limit error: exponential backoff with jitter `60 s → 2 m → 5 m → 15 m → 30 m` cap, honoring `Retry-After` if returned.
+- Each fresh install or reinstall triggers only **1** anonymous sign-in (safe even when provisioning multiple trackers on the same Wi-Fi).
+
+### 2.7 Controller Contract (Phase 5 UI — NOT built in Phase 4)
+
+- **Owner-only read (`enrollment_windows`, `enrollment_requests`):** `id`, `window_id`, `auth_user_id`, `manufacturer`, `model`, `os_version`, `app_version_code`, `short_code` (first 8 hex chars of `pubkey_sha256`, uppercased), `status`, `created_at`, `device_id`.
+- **Owner actions:** `open_enrollment_window(p_duration_seconds, p_max_devices)`, `close_enrollment_window(p_window_id)`, `approve_enrollment_request(p_request_id, p_label, p_rebind_device_id)`, `reject_enrollment_request(p_request_id)` — owner matches `manufacturer`/`model`/`short_code` before approving.
+
+### 2.8 Proposed Update to `docs/final-plan.md` (NOT edited here)
+
+- **Conflict check:** None — this resolution preserves the headless, no-pairing, no-login, no-UI decision in [final-plan.md](file:///c:/Users/ZNS/Music/Live_Tracker/docs/final-plan.md#L18).
+- **PROPOSED wording change for `docs/final-plan.md` L18** (for user approval): replace the trailing `"OPEN DESIGN QUESTION for Gemini: ..."` sentence with: `"RESOLVED (2026-12-20): Anonymous Auth (signInAnonymously in :bg) + owner-opened 10-min enrollment window + one-time owner approve (with optional p_rebind_device_id on reinstall); see docs/phase-4-tracker-plan.md §2."`
 
 ---
 
