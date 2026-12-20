@@ -1,17 +1,62 @@
-# gradle/libs.versions.toml — ALL versions pinned here (Phase 0 values from final-plan.md).
+# gradle/libs.versions.toml — ALL versions pinned here.
 # No version numbers scattered in module build files.
+# Phase 1: library entries are CATALOG ONLY — do NOT add them to module build.gradle.kts until Phases 3–5.
 [versions]
 gradle = "9.9.4"
 agp = "9.5.0"
 kotlin = "2.5.0"
+# KSP 2.3.x uses decoupled versioning (no Kotlin-version prefix); runtime compatibility with Kotlin 2.5.0 will be proven in Phase 3 when trace.hilt / Room apply KSP.
+ksp = "2.3.15"
 supabase-kt = "3.9.0"
 room = "2.8.5"
 datastore = "1.2.1"
-# TBD (Phase 1): compose, hilt, ktor, tink, maplibre, detekt, and all other
-# versions — pin here only from the approved technical design, never guessed.
+compose-bom = "2026.12.00"
+hilt = "2.61"
+ktor = "3.6.3"
+tink = "1.24.0"
+# Locked decision (Gemini): MapLibre OpenGL variant fixed at 13.8.0 — do NOT bump without ADR.
+maplibre = "13.8.0"
+junit = "4.13.2"
+# dev.detekt 2.0.0-alpha.8 is the release targeting Kotlin 2.5.0 (legacy 1.23.8 does not support Kotlin 2.5.0).
+detekt = "2.0.0-alpha.8"
+ktlint-gradle = "15.0.1"
+# Latest stable pre-1.0 series (1.0.0-beta.1 exists; deferred to Phase 3 wiring).
+konsist = "0.18.1"
 
 [libraries]
-# TBD (Phase 1): declare libraries here once the technical design pins them.
+# Build-logic convention plugin dependencies
+android-gradlePlugin = { module = "com.android.tools.build:gradle", version.ref = "agp" }
+kotlin-gradlePlugin = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin", version.ref = "kotlin" }
+compose-gradlePlugin = { module = "org.jetbrains.kotlin:compose-compiler-gradle-plugin", version.ref = "kotlin" }
+ksp-gradlePlugin = { module = "com.google.devtools.ksp:symbol-processing-gradle-plugin", version.ref = "ksp" }
+hilt-gradlePlugin = { module = "com.google.dagger:hilt-android-gradle-plugin", version.ref = "hilt" }
+detekt-gradlePlugin = { module = "dev.detekt:detekt-gradle-plugin", version.ref = "detekt" }
+ktlint-gradlePlugin = { module = "org.jlleitschuh.gradle:ktlint-gradle", version.ref = "ktlint-gradle" }
+
+# Catalog-only runtime & test libraries (NOT wired into Phase 1 empty modules)
+compose-bom = { module = "androidx.compose:compose-bom", version.ref = "compose-bom" }
+hilt-android = { module = "com.google.dagger:hilt-android", version.ref = "hilt" }
+hilt-compiler = { module = "com.google.dagger:hilt-compiler", version.ref = "hilt" }
+ktor-client-core = { module = "io.ktor:ktor-client-core", version.ref = "ktor" }
+ktor-client-okhttp = { module = "io.ktor:ktor-client-okhttp", version.ref = "ktor" }
+tink-android = { module = "com.google.crypto.tink:tink-android", version.ref = "tink" }
+maplibre-android-opengl = { module = "org.maplibre.gl:android-sdk-opengl", version.ref = "maplibre" }
+junit = { module = "junit:junit", version.ref = "junit" }
+konsist = { module = "com.lemonappdev:konsist", version.ref = "konsist" }
 
 [plugins]
-# TBD (Phase 1): declare plugins here once the technical design pins them.
+android-application = { id = "com.android.application", version.ref = "agp" }
+android-library = { id = "com.android.library", version.ref = "agp" }
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
+hilt = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }
+detekt = { id = "dev.detekt", version.ref = "detekt" }
+ktlint = { id = "org.jlleitschuh.gradle.ktlint", version.ref = "ktlint-gradle" }
+
+# Convention plugins defined in build-logic/
+trace-android-application = { id = "trace.android.application" }
+trace-android-library = { id = "trace.android.library" }
+trace-jvm-library = { id = "trace.jvm.library" }
+trace-android-compose = { id = "trace.android.compose" }
+trace-hilt = { id = "trace.hilt" }

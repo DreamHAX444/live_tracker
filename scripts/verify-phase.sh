@@ -14,8 +14,7 @@ fi
 ./gradlew :app-tracker:assembleDebug :app-controller:assembleDebug
 ./gradlew testDebugUnitTest
 ./gradlew lintDebug
-# detekt/ktlint: enable in Phase 1 via build-logic, then uncomment:
-# ./gradlew detekt ktlintCheck
+./gradlew detekt ktlintCheck
 if adb devices 2>/dev/null | grep -q "device$"; then
   ./gradlew connectedDebugAndroidTest
 else
