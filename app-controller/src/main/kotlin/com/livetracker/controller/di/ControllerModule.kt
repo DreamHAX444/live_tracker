@@ -1,0 +1,129 @@
+package com.livetracker.controller.di
+
+import android.content.Context
+import com.google.crypto.tink.Aead
+import com.livetracker.controller.BuildConfig
+import com.livetracker.core.common.Clock
+import com.livetracker.core.common.SystemClock
+import com.livetracker.core.datalocal.crypto.EncryptedPreviewStore
+import com.livetracker.core.datalocal.crypto.TinkAeadProvider
+import com.livetracker.core.datalocal.datastore.EncryptedSessionStore
+import com.livetracker.core.datalocal.db.TraceDatabase
+import com.livetracker.core.datalocal.db.TraceDatabaseFactory
+import com.livetracker.core.datalocal.repository.RoomCameraCacheRepository
+import com.livetracker.core.datasupabase.SupabaseClientFactory
+import com.livetracker.core.datasupabase.SupabaseConfig
+import com.livetracker.core.datasupabase.auth.AuthSessionManager
+import com.livetracker.core.datasupabase.repository.SupabaseDeviceRepository
+import com.livetracker.core.datasupabase.repository.SupabaseProfileRepository
+import com.livetracker.core.domain.repository.AuthSessionRepository
+import com.livetracker.core.domain.repository.CameraCacheRepository
+import com.livetracker.core.domain.repository.ProfileRepository
+import com.livetracker.core.domain.repository.TokenStore
+import com.livetracker.feature.auth.PinLockManager
+import com.livetracker.feature.auth.PinStore
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
+import io.github.jan.supabase.SupabaseClient
+import java.util.logging.Logger
+import javax.inject.Singleton
+
+/**
+ * Hilt bindings over existing manual-DI :core:data-supabase and :core:data-local classes.
+ * Controller uses isBackgroundProcess = false so supabase-kt lifecycle callbacks stay enabled.
+ */
+@Suppress("TooManyFunctions")
+@Module
+@InstallIn(SingletonComponent::class)
+object ControllerModule {
+    private val logger: Logger = Logger.getLogger("ControllerModule")
+
+    @Provides
+    @Singleton
+    fun provideClock(): Clock = SystemClock
+
+    @Provides
+    @Singleton
+    fun provideAead(
+        @ApplicationContext context: Context,
+    ): Aead = TinkAeadProvider.getOrCreate(context)
+
+    @Provides
+    @Singleton
+    fun provideTokenStore(
+        @ApplicationContext context: Context,
+        aead: Aead,
+    ): TokenStore = EncryptedSessionStore.create(context, aead)
+
+    @Provides
+    @Singleton
+    fun provideSupabaseClient(tokenStore: TokenStore): SupabaseClient? {
+        val url = BuildConfig.SUPABASE_URL.trim()
+        val key = BuildConfig.SUPABASE_PUBLISHABLE_KEY.trim()
+        if (url.isEmpty() || key.isEmpty()) {
+            logger.warning("SUPABASE_URL or SUPABASE_PUBLISHABLE_KEY missing in local.properties")
+            return null
+        }
+        val config =
+            SupabaseConfig(
+                url = url,
+                publishableKey = key,
+                isBackgroundProcess = false,
+            )
+        return SupabaseClientFactory.create(config, tokenStore)
+    }
+
+    @Provides
+    @Singleton
+    fun provideAuthSessionRepository(
+        client: SupabaseClient?,
+        clock: Clock,
+    ): AuthSessionRepository? = client?.let { AuthSessionManager(it, clock) }
+
+    @Provides
+    @Singleton
+    fun provideProfileRepository(client: SupabaseClient?): ProfileRepository? = client?.let(::SupabaseProfileRepository)
+
+    @Provides
+    @Singleton
+    fun provideDeviceRepo(c: SupabaseClient?): SupabaseDeviceRepository? = c?.let(::SupabaseDeviceRepository)
+
+    @Provides
+    @Singleton
+    fun provideTraceDatabase(
+        @ApplicationContext context: Context,
+    ): TraceDatabase = TraceDatabaseFactory.build(context)
+
+    @Provides
+    @Singleton
+    fun provideEncryptedPreviewStore(
+        @ApplicationContext context: Context,
+        aead: Aead,
+    ): EncryptedPreviewStore = EncryptedPreviewStore(context.filesDir, aead)
+
+    @Provides
+    @Singleton
+    fun provideCameraCacheRepository(
+        database: TraceDatabase,
+        previewStore: EncryptedPreviewStore,
+    ): CameraCacheRepository = RoomCameraCacheRepository(database.cameraCacheDao(), previewStore)
+
+    @Provides
+    @Singleton
+    fun providePinStore(
+        @ApplicationContext context: Context,
+        aead: Aead,
+    ): PinStore = PinStore.create(context, aead)
+
+    @Provides
+    @Singleton
+    fun providePinLockManager(
+        pinStore: PinStore,
+        aead: Aead,
+        cameraCacheRepository: CameraCacheRepository,
+        clock: Clock,
+    ): PinLockManager = PinLockManager(pinStore, aead, cameraCacheRepository, clock)
+}

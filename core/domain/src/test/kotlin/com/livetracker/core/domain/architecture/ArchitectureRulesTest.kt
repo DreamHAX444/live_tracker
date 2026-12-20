@@ -72,15 +72,21 @@ class ArchitectureRulesTest {
     @Test
     fun `feature modules never import other feature modules or app modules`() {
         val featureImportPattern = Regex("""^com\.livetracker\.(feature|tracker|controller)\.""")
+        val featureSlugPattern = Regex("""/feature/([^/]+)/src/""")
         val violations =
             projectFiles
                 .filter { file ->
                     val normalized = file.path.replace('\\', '/')
                     normalized.contains("/feature/") && normalized.contains("/src/")
                 }.flatMap { file ->
+                    val normalized = file.path.replace('\\', '/')
+                    val ownSlug = featureSlugPattern.find(normalized)?.groupValues?.get(1)
+                    val ownPrefix = ownSlug?.let { "com.livetracker.feature.$it." }
                     file.imports
-                        .filter { imp -> featureImportPattern.containsMatchIn(imp.name) }
-                        .map { imp -> "${relativePath(file.path)}: forbidden import ${imp.name}" }
+                        .filter { imp ->
+                            featureImportPattern.containsMatchIn(imp.name) &&
+                                (ownPrefix == null || !imp.name.startsWith(ownPrefix))
+                        }.map { imp -> "${relativePath(file.path)}: forbidden import ${imp.name}" }
                 }
 
         assertTrue(

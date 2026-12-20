@@ -27,6 +27,11 @@ konsist = "0.18.1"
 play-services-location = "21.4.0"
 work = "2.12.0"
 firebase-messaging = "26.0.2"
+credentials = "1.6.0"
+googleid = "1.2.1"
+biometric = "1.4.0"
+hilt-navigation-compose = "1.4.0"
+activity-compose = "1.13.1"
 
 [libraries]
 # Build-logic convention plugin dependencies
@@ -69,6 +74,13 @@ konsist = { module = "com.lemonappdev:konsist", version.ref = "konsist" }
 play-services-location = { module = "com.google.android.gms:play-services-location", version.ref = "play-services-location" }
 work-runtime-ktx = { module = "androidx.work:work-runtime-ktx", version.ref = "work" }
 firebase-messaging = { module = "com.google.firebase:firebase-messaging", version.ref = "firebase-messaging" }
+androidx-credentials = { module = "androidx.credentials:credentials", version.ref = "credentials" }
+androidx-credentials-play-services-auth = { module = "androidx.credentials:credentials-play-services-auth", version.ref = "credentials" }
+googleid = { module = "com.google.android.libraries.identity.googleid:googleid", version.ref = "googleid" }
+androidx-biometric = { module = "androidx.biometric:biometric", version.ref = "biometric" }
+androidx-hilt-navigation-compose = { module = "androidx.hilt:hilt-navigation-compose", version.ref = "hilt-navigation-compose" }
+androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity-compose" }
+kotlin-metadata-jvm = { module = "org.jetbrains.kotlin:kotlin-metadata-jvm", version.ref = "kotlin" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
