@@ -323,16 +323,26 @@ begin
 end $$;
 
 -- CHECK 7 (verifier finding #4): media_sessions trigger auto-stamp, terminal lock, and renew_media_session
-select set_config('request.jwt.claims', '{"sub":"10000000-0000-0000-0000-000000000001","is_anonymous":false,"role":"authenticated"}', true);
+-- Hardened in 3f: assert renew_media_session strictly extends lease_expires_at,
+-- and isolate the trigger's coalesce(new.ended_at, now()) path outside end_media_session.
+reset role;
 do $$
 declare
   v_start jsonb;
+  v_start2 jsonb;
   v_renew jsonb;
   v_end jsonb;
   v_session_id uuid;
+  v_session_id2 uuid;
+  v_before_lease timestamptz;
+  v_after_lease timestamptz;
   v_ended_at timestamptz;
+  v_ended_at2 timestamptz;
   v_terminal_blocked boolean := false;
 begin
+  -- Start session 1 as owner
+  set local role authenticated;
+  perform set_config('request.jwt.claims', '{"sub":"10000000-0000-0000-0000-000000000001","is_anonymous":false,"role":"authenticated"}', true);
   v_start := public.start_media_session(
     '30000000-0000-0000-0000-000000000002',
     '40000000-0000-0000-0000-000000000001',
@@ -343,12 +353,28 @@ begin
   end if;
   v_session_id := (v_start ->> 'session_id')::uuid;
 
+  -- Backdate lease_expires_at (still active, +5s) so renew strictly extends even with frozen txn now()
+  reset role;
+  update public.media_sessions
+  set lease_expires_at = now() + interval '5 seconds'
+  where id = v_session_id
+  returning lease_expires_at into v_before_lease;
+
+  set local role authenticated;
+  perform set_config('request.jwt.claims', '{"sub":"10000000-0000-0000-0000-000000000001","is_anonymous":false,"role":"authenticated"}', true);
   v_renew := public.renew_media_session(v_session_id);
   if (v_renew ->> 'ok')::boolean is not true
      or (v_renew ->> 'renew_after_seconds')::int <> 5 then
     raise exception 'FAIL: renew_media_session failed: %', v_renew;
   end if;
 
+  select lease_expires_at into v_after_lease from public.media_sessions where id = v_session_id;
+  if v_after_lease is null or v_after_lease <= v_before_lease then
+    raise exception 'FAIL: renew_media_session did not strictly extend lease_expires_at (% -> %)',
+      v_before_lease, v_after_lease;
+  end if;
+
+  -- Close session 1 via end_media_session RPC
   v_end := public.end_media_session(v_session_id, 'smoke_close');
   if (v_end ->> 'ok')::boolean is not true then
     raise exception 'FAIL: end_media_session failed: %', v_end;
@@ -356,9 +382,10 @@ begin
 
   select ended_at into v_ended_at from public.media_sessions where id = v_session_id;
   if v_ended_at is null then
-    raise exception 'FAIL: media_sessions trigger did not auto-stamp ended_at';
+    raise exception 'FAIL: end_media_session did not stamp ended_at';
   end if;
 
+  -- Terminal lock check on session 1
   begin
     update public.media_sessions set end_reason = 'mutated' where id = v_session_id;
   exception when data_exception then
@@ -367,7 +394,29 @@ begin
   if not v_terminal_blocked then
     raise exception 'FAIL: terminal media_sessions row was mutable';
   end if;
+
+  -- Isolate trigger coalesce(new.ended_at, now()) path on a separate session WITHOUT end_media_session
+  v_start2 := public.start_media_session(
+    '30000000-0000-0000-0000-000000000002',
+    '40000000-0000-0000-0000-000000000001',
+    'AUDIO'
+  );
+  if (v_start2 ->> 'ok')::boolean is not true then
+    raise exception 'FAIL: start_media_session (trigger coalesce check) failed: %', v_start2;
+  end if;
+  v_session_id2 := (v_start2 ->> 'session_id')::uuid;
+
+  reset role;
+  update public.media_sessions
+  set status = 'ENDED'
+  where id = v_session_id2
+  returning ended_at into v_ended_at2;
+
+  if v_ended_at2 is null then
+    raise exception 'FAIL: trg_ms_guard_update coalesce path did not auto-stamp ended_at';
+  end if;
 end $$;
+set local role authenticated;
 
 -- CHECK 8 (verifier finding #9): enrollment REJECTED re-request blocked in same window
 --                                + revoked device re-enrollment returns DEVICE_REVOKED

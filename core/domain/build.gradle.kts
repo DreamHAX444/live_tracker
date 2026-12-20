@@ -5,4 +5,5 @@ plugins {
 dependencies {
     api(project(":core:common"))
     testImplementation(libs.junit)
+    testImplementation(libs.konsist)
 }

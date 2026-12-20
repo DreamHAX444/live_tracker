@@ -1,5 +1,40 @@
 # PROGRESS.md — running log (newest at top)
 
+## 2026-12-20 — Phase 3f (Konsist + smoke CHECK 7 + gate tasks) complete — **Phase 3 COMPLETE** (NOT committed yet)
+
+- **Konsist architecture tests (`0.18.1` — already pinned in `gradle/libs.versions.toml`, no bump; Spotless dropped in favor of `ktlint-gradle` only):**
+  - Wired `testImplementation(libs.konsist)` in `core/domain/build.gradle.kts`.
+  - Added `core/domain/src/test/kotlin/com/livetracker/core/domain/architecture/ArchitectureRulesTest.kt` (9/9 passed):
+    1. Pure Kotlin `:core:common` & `:core:domain` never import `android.*`, `androidx.*`, `io.github.jan.supabase.*`, or `dagger.hilt.*`.
+    2. Only `SupabaseClientFactory.kt` in `:core:data-supabase` calls `createSupabaseClient(`.
+    3. `feature/*` never imports another `feature/*` or `app-*`.
+    4. `feature/*/build.gradle.kts` depends on `:core:*` only.
+    5. `:core:data-supabase` and `:core:data-local` remain Hilt-free (imports + build files).
+    6. `:app-tracker` has no `:core:design-system`, `:feature:*`, or `compose` dependency.
+    7. No hardcoded library versions in module `build.gradle.kts` files (catalog only).
+    8. No empty `catch` blocks in production code (AGENTS.md Rule #7).
+    9. No deprecated `EncryptedSharedPreferences` usage in production code (imports + non-comment code).
+- **Carried cleanup items from 3a+3b verifier:**
+  - `supabase/tests/rls_smoke.sql` CHECK 7 hardened: backdates `lease_expires_at` (`now() + interval '5 seconds'`) to assert `renew_media_session` **strictly extends** `lease_expires_at`, and isolates `trg_ms_guard_update`'s `coalesce(new.ended_at, now())` branch on a separate session without calling `end_media_session`.
+    - Live run against `trace` (`zuwvofltmhrbakpvovgv`): **`ALL_RLS_SMOKE_CHECKS_PASSED`**, residual check: `test_auth_users = 0`, `test_devices = 0`, `test_media_sessions = 0`.
+  - `scripts/verify-phase.sh` line 15 updated from `./gradlew testDebugUnitTest` → `./gradlew :core:common:test :core:domain:test testDebugUnitTest`.
+- **Verification (re-run after 3f verifier findings #2–#4 fixed):** `./scripts/verify-phase.sh` → **`verify-phase.sh: GATE GREEN`** (`connectedDebugAndroidTest` SKIPPED — no device/emulator attached; Konsist `ArchitectureRulesTest`: 9/9 passed). Verbatim tail from `task-45.log`:
+  ```text
+  BUILD SUCCESSFUL in 7s
+  57 actionable tasks: 3 executed, 50 from cache, 4 up-to-date
+  Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.9.4/userguide/configuration_cache_enabling.html
+  No device/emulator attached — instrumented tests SKIPPED and recorded as blocked.
+  Record the block in PROGRESS.md with device/emulator details; do not silently skip.
+  verify-phase.sh: GATE GREEN
+  ```
+- **3f verifier findings fixed (2026-12-20):**
+  - Finding #2: added `"jakarta.inject."` to `hiltImportPrefixes` in `ArchitectureRulesTest.kt`.
+  - Finding #3: broadened hardcoded-version regex to cover `debugImplementation`, `coreLibraryDesugaring`, `kapt`, `platform`/`enforcedPlatform`, and any `*Implementation(` call with a 3-segment Maven coordinate.
+  - Finding #4: replaced regex comment-stripping in `EncryptedSharedPreferences` rule with string-literal-aware `stripKotlinComments(...)` decomposed into `skipLineComment`, `skipBlockComment`, `copyRawString`, and `copyQuotedString` (handles `"..."`, `"""..."""`, and nested `/* ... */`; clears Detekt `CyclomaticComplexMethod`). `file.imports` check unchanged.
+- **Known limitation (3f verifier finding #1, NOT fixed now):**
+  - Phase 5 follow-up: extract the current feature's slug from `file.path` and allow `com.livetracker.feature.<ownSlug>.` while forbidding all other `feature.*`/`tracker.*`/`controller.*` imports.
+- **Phase 3 status:** **COMPLETE** (`3a`–`3f` all done; uncommitted). **What remains:** Phase 4 (Tracker) — NOT started.
+
 ## 2026-12-20 — Phase 3e (`:core:design-system`) complete (NOT committed yet)
 
 - **SDK & Tracker hygiene unblocks:**

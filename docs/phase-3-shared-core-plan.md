@@ -373,6 +373,9 @@ class RoomCameraCacheRepository(
 - `./gradlew :core:domain:test` (runs Konsist rules).
 - `./scripts/verify-phase.sh` full gate green (paste actual output).
 
+**Known limitation (recorded 2026-12-20, 3f verifier finding #1):**
+- Phase 5 follow-up: extract the current feature's slug from `file.path` and allow `com.livetracker.feature.<ownSlug>.` while forbidding all other `feature.*`/`tracker.*`/`controller.*` imports.
+
 **NOT in 3f:** No `verification-metadata.xml` (deferred to Phase 7 per `PROGRESS.md` L116), no LeakCanary/StrictMode app wiring (Phase 4/5/7).
 
 ---

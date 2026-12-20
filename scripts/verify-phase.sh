@@ -12,7 +12,7 @@ fi
 
 ./gradlew clean
 ./gradlew :app-tracker:assembleDebug :app-controller:assembleDebug
-./gradlew testDebugUnitTest
+./gradlew :core:common:test :core:domain:test testDebugUnitTest
 ./gradlew lintDebug
 ./gradlew detekt ktlintCheck
 if adb devices 2>/dev/null | grep -q "device$"; then
