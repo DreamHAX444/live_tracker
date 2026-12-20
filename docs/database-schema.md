@@ -1,101 +1,107 @@
 # Database Schema — Trace (Supabase Postgres)
 
-**Status:** Phase 0 draft — SQL-FIRST, but incomplete by design. The final
-plan names only two tables explicitly (`viewer_leases`, `app_releases`) and
-one conflict target (`device_id, recorded_at, seq`). **No other table or
-column names are invented here.** The full table/column list lives in
-Gemini's audit PDF (Part 2); Phase 2 must take exact names from there and
-fill the TBDs below. Never invent a column, table, or relationship.
+**Status:** Phase 2 schema-source sync (audit facts only — **zero invented columns**).
+Authoritative source: [audit-part2-schema-source.md](file:///c:/Users/ZNS/Music/Live_Tracker/docs/audit-part2-schema-source.md) (Gemini audit PDF Part 2).
+Any proposed column lists for the 15 tables not fully enumerated in the audit live exclusively in [phase-2-backend-plan.md](file:///c:/Users/ZNS/Music/Live_Tracker/docs/phase-2-backend-plan.md) and are marked **PROPOSED — NOT audit**.
 
-## 1. Known tables (named in final-plan.md)
+## 1. Exact Tables (16, authoritative names)
 
-### `viewer_leases` (C3/D1)
-
-- Purpose: one row per controller currently viewing a tracker. Server
-  `now()` only; logical OR across controllers; 20 s renewal / 60 s TTL /
-  10 s debounced `onStop` release; 30 s pg_cron reaper.
-- Columns: **TBD** — take exact names from the audit PDF Part 2.
-  (Expected conceptually: tracker/device reference, controller reference,
-  expiry timestamp, monotonic `state_seq` fencing — confirm against audit.)
-- RLS: **TBD** — controllers may insert/renew only their own lease;
-  tracker reads leases for its own device. Exact policies from audit.
-
-### `app_releases` (B15/C8)
-
-- Purpose: signed release manifest for both apps' update system.
-- Columns: **TBD** — take exact names from the audit PDF Part 2.
-  (Expected conceptually: app, version, APK URL on GitHub Releases,
-  SHA-256, signing-certificate fingerprint — confirm against audit.)
-- RLS: **TBD** — read for fleet members; write owner-only. Exact policies
-  from audit.
-
-## 2. Tables referenced by concept (names TBD — from audit PDF Part 2)
-
-The final plan refers to these concepts without naming their tables. Do not
-guess names; Phase 2 resolves each one from the audit and records it here.
-
-| Concept (from final plan) | Table name | Key columns | RLS direction |
+| # | Table | Audit status | Known facts from audit Part 2 |
 |---|---|---|---|
-| Tracker devices / fleet membership | TBD | TBD | Owner sees fleet; user sees own device(s) only |
-| Live location points | TBD | TBD — conflict target `(device_id, recorded_at, seq)` is named in the plan | Insert: tracker (own device); Select: fleet members |
-| Heartbeat telemetry | TBD | TBD — payload: bearer, signal 0–4 + dBm, battery, location_enabled, bg permission, `state_seq`, `fcm_deprioritized`, outbox depth, server `received_at = now()` | TBD |
-| Geofences | TBD | TBD — must include a Postgres CHECK enforcing ≥3 vertices | TBD |
-| Geofence crossings | TBD | TBD — must stamp real `crossed_at` | TBD |
-| Trails (30-day, partitioned) | TBD | TBD — pg_partman daily partitions, 30-day drop | TBD |
-| Users / roles (owner + user) | TBD | TBD — DB CHECK + trigger blocks client role edits | TBD |
-| Controller installations + remote revoke | TBD | TBD | Owner-only |
-| Media sessions (saved/active) | TBD | TBD | Owner-only |
-| Commands / wake (FCM + fallback) | TBD | TBD | TBD |
-| Enrollment (anonymous tracker binding) | TBD | TBD — anonymous `auth.uid()` + 10-min enrollment window + one-time Owner approve | TBD |
+| 1 | `profiles` | **OPEN QUESTION** (full columns not in audit) | Users / roles (`owner` / `user` per PRD). |
+| 2 | `devices` | **OPEN QUESTION** (full columns not in audit) | Holds summary heartbeat columns listed in §3. |
+| 3 | `user_device_permissions` | **OPEN QUESTION** (full columns not in audit) | Backing table for `private.has_device_perm(uuid, text)` (permission names include `can_files` referenced by `create-ephemeral-transfer-url`). |
+| 4 | `viewer_leases` | **FULL COLUMNS IN AUDIT** | See §2 below. |
+| 5 | `device_commands` | **OPEN QUESTION** (full columns not in audit) | States: `PENDING`, `ACKED`, `EXECUTING`, `COMPLETED`, `FAILED`, `EXPIRED`. Durable command machine + monotonic `state_seq` fencing; tracker ignores `state_seq <= last_applied`. |
+| 6 | `location_points` | **OPEN QUESTION** (full columns not in audit) | Daily `pg_partman` partitions. Conflict target: `(device_id, recorded_at, seq)`. |
+| 7 | `geofences` | **OPEN QUESTION** (full columns not in audit) | Must enforce `CHECK (jsonb_array_length(vertices) >= 3)`. |
+| 8 | `geofence_device_state` | **OPEN QUESTION** (full columns not in audit) | Exact columns not in audit extract. |
+| 9 | `geofence_events` | **OPEN QUESTION** (full columns not in audit) | INSERT triggers `dispatch-fcm` Database Webhook. Exact columns not in audit extract. |
+| 10 | `device_push_tokens` | **OPEN QUESTION** (full columns not in audit) | FCM tokens; stale after 30 days, expire after 270 days inactivity; purge `UNREGISTERED` (HTTP 404) immediately on send failure. |
+| 11 | `device_health_snapshots` | **OPEN QUESTION** (full columns not in audit) | Heartbeat telemetry fields listed in §3. |
+| 12 | `controller_installations` | **OPEN QUESTION** (full columns not in audit) | Exact columns not in audit extract. |
+| 13 | `media_sessions` | **OPEN QUESTION** (full columns not in audit) | Exact columns not in audit extract. |
+| 14 | `app_releases` | **OPEN QUESTION** (full columns not in audit) | Signed release manifest for B15/C8. Exact columns not in audit extract. |
+| 15 | `device_update_status` | **OPEN QUESTION** (full columns not in audit) | Exact columns not in audit extract. |
+| 16 | `keep_alive` | **Partial** (`id` queried by keep-alive cron) | 1-row read-only table. Cron calls `GET /rest/v1/keep_alive?select=id&limit=1` with `sb_publishable_` key only. |
 
-## 3. RLS policy matrix (direction — exact SQL in Phase 2)
+## 2. `viewer_leases` (ONLY full column list in audit Part 2)
 
-- RLS enabled on **every** table in an exposed schema. One policy per
-  operation (SELECT / INSERT / UPDATE / DELETE), naming the role
-  (`to authenticated`), `USING` for reads/updates/deletes, `WITH CHECK`
-  for inserts/updates. Never `using (true)` on private data.
-- Never authorise from `user_metadata` (users can edit it); use
-  `raw_app_meta_data` or a membership table.
-- Wrap `auth.uid()` as `(select auth.uid())`; index the columns policies
-  filter on. Anonymous tracker rows are gated by the `is_anonymous` JWT
-  claim (locked design #1).
-- Owner-only areas (diagnostics, installations, revoke): `is_owner()` +
-  UI gating.
-- Views use `security_invoker`; `security definer` functions check the
-  caller and set `search_path`.
-- Supabase stopped granting API access to new tables automatically on
-  existing projects (30 Oct 2026) — new tables need explicit grants;
-  verify per project.
+```text
+viewer_leases(
+  controller_id    uuid,
+  device_id        uuid,
+  user_id          uuid,
+  lease_type       text,
+  seq              bigint,
+  acquired_at      timestamptz,
+  last_seen_at     timestamptz,
+  lease_expires_at timestamptz,
+  closed_at        timestamptz,
+  PRIMARY KEY (controller_id, device_id, lease_type)
+)
+```
 
-## 4. Realtime
+- **RPCs (`SECURITY DEFINER`, server `now()` only):**
+  - `acquire_or_renew_lease` (exact parameter/response signature: **OPEN QUESTION**)
+  - `release_lease` (exact parameter/response signature: **OPEN QUESTION**)
+- **Timing:** TTL `60s`, renew every `20s`, `onStop` `10s` debounced release, `pg_cron` `30s` reaper.
+- **Awake predicate (authoritative):**
+  ```sql
+  EXISTS (
+    SELECT 1 FROM viewer_leases
+    WHERE device_id = d.id
+      AND closed_at IS NULL
+      AND lease_expires_at > now()
+  )
+  ```
 
-- RLS-gated Private Broadcast channel `fleet:live:<device_id>`,
-  `persist=false` (named in the final plan).
-- Exact payload shapes: **TBD** — from audit PDF Part 2
-  (`docs/api-contracts.md`).
+## 3. Heartbeat Payload Fields (`device_health_snapshots` + `devices` summary columns)
 
-## 5. Scheduled jobs (pg_cron)
+Known fields from audit Part 2 (exact SQL column names/types beyond these labels are **OPEN QUESTION**):
 
-- 30 s viewer-lease reaper; daily `cron.job_run_details` pruner; daily
-  trail-partition pruner (30-day drop); 6 h external keep-alive ping
-  (cron-job.org) to prevent the 7-day free-tier pause.
-- Weekly encrypted `pg_dump` to the owner's private Google Drive.
+- `bearer` (`WIFI` / `5G` / `4G` / `3G` / `2G`)
+- Signal strength `0–4` + `dBm`
+- Battery `%` + charging state
+- `location_enabled`
+- `location_disabled_since`
+- `bg_location_granted`
+- `state_seq`
+- `fcm_deprioritized`
+- Room Outbox backlog count
+- `received_at = now()` (server-stamped)
 
-## 6. Free-tier sizing (Gemini's model — estimates, NOT measurements)
+## 4. RLS & Security Rules (D1 & D3 — authoritative)
 
-Database ~90.2 MB of 500 MB (18%) under heavy 8 h/day movement. Realtime
-~388.8k of 2M messages/month (19.4%). Egress ≤231 MB of 5 GB (4.5%).
-Edge Functions ~900 of 500k (0.18%). Real usage will differ — verify
-against the Supabase dashboard in the first month of use.
+- **RLS on 100% of `public` tables.**
+- **Revoke default `anon` / `authenticated` grants**, then re-grant least privilege per table/operation.
+- **Event trigger** auto-enables RLS on every new `public` table.
+- **Helper functions** in `private` schema (`SECURITY DEFINER`, `SET search_path = ''`):
+  - `private.is_owner()`
+  - `private.has_device_perm(uuid, text)`
+- **InitPlan caching:** wrap every `auth.uid()` as `(select auth.uid())`.
+- **Indexes:** index every RLS-filtered column.
+- **No `using (true)` on private data**; never authorise from `user_metadata`; `service_role` / `sb_secret_` never leaves the server.
+- **Anonymous tracker binding:** exact RLS/claim mechanics remain **OPEN QUESTION**.
 
-## 7. Phase 0 open questions (must be resolved before Phase 2)
+## 5. Scheduled Jobs (`pg_cron`) & Backups
 
-1. Exact table + column names for every concept in §2 — source: Gemini
-   audit PDF Part 2. (Highest priority.)
-2. Exact RLS policies per table × operation.
-3. Exact realtime payload shapes (see `docs/api-contracts.md`).
-4. The 4 FCM collapse-key names (final plan says "4 collapse keys" only).
-5. Anonymous-tracker enrollment: exact RLS/claim mechanics for the
-   10-minute window + one-time approve.
-6. D4/D5 Gemini diff (verification continuation, Tasks 4b–8) — may add
-   schema needs (e.g. camera-cache metadata).
+- `pg_cron` **30s** viewer-lease reaper.
+- `pg_cron` **daily** `cron.job_run_details` pruner.
+- `pg_cron` **daily** trail-partition pruner (`30-day` drop on `location_points`).
+- **6h external keep-alive cron:** `GET /rest/v1/keep_alive?select=id&limit=1` with `sb_publishable_` key only (never secret/service keys).
+- **Weekly encrypted `pg_dump`:** keep last 4 snapshots in owner's private Google Drive.
+
+## 6. Realtime
+
+- RLS-gated Private Broadcast channel: `fleet:live:<device_id>`, `persist=false`.
+- Exact payload shapes: **OPEN QUESTION** (see [api-contracts.md](file:///c:/Users/ZNS/Music/Live_Tracker/docs/api-contracts.md)).
+
+## 7. Open Questions (must be resolved before full migrations)
+
+1. Full column lists for the 15 tables other than `viewer_leases` (proposed in [phase-2-backend-plan.md](file:///c:/Users/ZNS/Music/Live_Tracker/docs/phase-2-backend-plan.md) — NOT audit facts).
+2. Exact RLS policy SQL per table × operation (especially anonymous tracker claims and enrollment window).
+3. Exact parameter/return signatures of `acquire_or_renew_lease` and `release_lease`.
+4. Exact outbox sync RPC name, request, and response shapes.
+5. Exact Realtime broadcast payload shapes.
+6. Supabase target project (new Free project vs existing; region; CLI login).

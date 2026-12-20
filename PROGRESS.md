@@ -1,6 +1,40 @@
 # PROGRESS.md — running log (newest at top)
 
-## 2026-12-20 — Phase 1 Foundation (in verification, not committed yet)
+## 2026-12-20 — Phase 2a Migration 1 applied & verified (NOT committed yet)
+
+- Linked repo to NEW Supabase Free project `trace`:
+  - Project ref: `zuwvofltmhrbakpvovgv`
+  - Region: `ap-southeast-1` (Singapore)
+  - Postgres: `17.12.0.010` (`ACTIVE_HEALTHY`)
+  - Existing project `track` (`oitocynxumzpbwmtzkfu`, `ap-northeast-1`) untouched.
+- Applied 3 fixes to `docs/phase-2-backend-plan.md` (bearer CHECK lines checked,
+  `device_update_status.status` CHECK added, `cron-job.org` replaces
+  `.github/workflows/keep-alive.yml`).
+- Created & applied `supabase/migrations/202612200001_extensions_and_private_helpers.sql`
+  via `supabase db push --linked --yes` (Migrations 2–6 NOT written):
+  - `viewer_leases`: 9 exact audit columns + `PRIMARY KEY (controller_id, device_id, lease_type)` + RLS enabled.
+  - `keep_alive`: 1 row (`id = 1`), `SELECT (id)` granted to `anon`/`authenticated` only, RLS enabled.
+  - Auto-RLS trigger `trg_auto_enable_rls`: verified on scratch table `_rls_trigger_smoke` (`relrowsecurity = true`), then dropped.
+  - Extensions: `pg_cron` `1.6.4` (`pg_catalog`), `pg_net` `0.20.4` (`extensions`), `pg_partman` `5.3.1` (`extensions`); PostGIS NOT installed.
+  - `private` schema: `anon_usage = false`, `auth_usage = false`.
+- Not committed (user commits manually). Migrations 2–6 await Gemini verification.
+
+## 2026-12-20 — Phase 2 Backend (plan mode, awaiting plan approval)
+
+- Saved authoritative Gemini audit PDF Part 2 extract verbatim to
+  `docs/audit-part2-schema-source.md` (zero paraphrasing, zero added columns).
+- Synced `docs/database-schema.md` and `docs/api-contracts.md` strictly to audit
+  facts; missing column lists and unspecified RPC/payload shapes marked
+  `OPEN QUESTION`.
+- Wrote `docs/phase-2-backend-plan.md` covering migrations 0001–0006, 15
+  clearly labeled `PROPOSED — NOT audit` column lists, RLS matrix, `pg_cron`
+  jobs, 2 Edge Functions (`dispatch-fcm`, `create-ephemeral-transfer-url`),
+  verification plan, risks (Free-tier extensions + 1 GB/month Logs Ingest cap),
+  and open questions (incl. Free-tier 2-project limit).
+- No migration SQL written yet; no Supabase changes made. Next step: user
+  approves `docs/phase-2-backend-plan.md` and resolves open questions.
+
+## 2026-12-20 — Phase 1 Foundation (committed as `d9d6270`)
 
 - Implemented Phase 1 empty monorepo skeleton per `docs/phase-1-foundation-plan.md`:
   - `build-logic/` included build with 5 convention plugins (`trace.android.application`,
