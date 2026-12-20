@@ -1,5 +1,27 @@
 # PROGRESS.md — running log (newest at top)
 
+## 2026-12-20 — Phase 3c (`:core:data-supabase`) complete (NOT committed yet)
+
+- Applied all 5 plan corrections to [docs/phase-3-shared-core-plan.md](file:///c:/Users/ZNS/Music/Live_Tracker/docs/phase-3-shared-core-plan.md):
+  1. `3d` `CameraCache` entities updated (`updated_at` + `synced_at`, exact typed columns incl. nullable `max_hw_encoder_instances: Int?`).
+  2. §5 item #2 updated to confirm `TrailPointCacheEntity`/`TrailCacheDao` deferred to `C11` (Phase 5).
+  3. L90 `HealthSnapshot.kt` → `DeviceHealthSnapshot.kt`.
+  4. L367 removed stale Spotless conditional note.
+  5. `3e` note added: `#0072B2` (`IDLE_HEALTHY`) needs a thin light/surface stroke on dark map tiles / dark mode (≥3:1 non-text contrast).
+- Catalog (`gradle/libs.versions.toml` + root `build.gradle.kts`):
+  - Added `kotlin-serialization` plugin (`version.ref = "kotlin"`), `supabase-kt 3.9.0` BOM + `auth-kt`, `postgrest-kt`, `realtime-kt`, `storage-kt`, `functions-kt`, `kotlinx-serialization-json = "1.13.0"`, and `kotlinx-coroutines-test` (`1.10.2` — kept `coroutines = "1.10.2"` without bumping).
+- Implemented `:core:data-supabase` (zero Hilt, manual DI ready):
+  - `SupabaseConfig` (rejects blank URL/key, non-`https://`, and `sb_secret_` prefix).
+  - `SupabaseClientFactory` (THE ONE `createSupabaseClient(...)`; Ktor `OkHttp`; `encodeDefaults = true`; `enableLifecycleCallbacks = !config.isBackgroundProcess`).
+  - `SafeSupabaseCall` (maps `401`/`403`/`429`, `IOException`/`HttpRequestException`, Phase 2 `{ ok: false, error_code }`; rethrows `CancellationException`).
+  - `auth/DataStoreSessionManager` (adapts `TokenStore`; implements `supabase-kt 3.9.0` `loadSession()` + `loadSessionOrNull()`).
+  - `auth/AuthSessionManager` (mutex-serialized refresh at ≥80% JWT age; offline failure → `PAUSED_OFFLINE`, never calls `signOut()`).
+  - `realtime/PrivateBroadcastClient` (`fleet:live:<device_id>`, `isPrivate = true`, zero `postgres_changes`).
+  - 7 DTO files + 7 repository/client implementations (`SupabaseLeaseRepository`, `SupabaseLocationSyncRepository`, `SupabaseCommandRepository`, `SupabaseEnrollmentRepository`, `SupabaseMediaSessionRepository`, `SupabaseHealthSnapshotRepository`, `SupabaseDeviceRepository`, `SupabaseEphemeralTransferClient` with `45_000_000` B decimal cap).
+  - 4 unit tests: `SupabaseConfigTest`, `SafeSupabaseCallTest`, `AuthSessionManagerTest`, `DtoSerializationTest`.
+- **Verification:** `./scripts/verify-phase.sh` → **`verify-phase.sh: GATE GREEN`** (`connectedDebugAndroidTest` SKIPPED — no device/emulator attached).
+- **Remaining in Phase 3:** `3d` (`:core:data-local`), `3e` (`:core:design-system`), `3f` (Konsist only). Not committed; `3d` NOT started.
+
 ## 2026-12-20 — Phase 3a (cleanup) + 3b (`:core:common` + `:core:domain`) complete (NOT committed yet)
 
 - **3a Cleanup:**

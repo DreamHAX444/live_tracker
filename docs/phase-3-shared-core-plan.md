@@ -87,7 +87,7 @@
   - `DeviceCommand.kt` (`CommandType`, `CollapseKey`, `CommandState`, `DeviceCommand`)
   - `Enrollment.kt` (`EnrollmentStatus`, `EnrollmentRequestResult`, `EnrollmentStatusResult`)
   - `MediaSession.kt` (`MediaSessionType`, `MediaSessionStatus`, `MediaSession`)
-  - `HealthSnapshot.kt` (`DeviceHealthSnapshot`)
+  - `DeviceHealthSnapshot.kt` (`DeviceHealthSnapshot`)
   - `Geofence.kt` (`GeoVertex`, `Geofence`, `GeofenceTransition`, `GeofenceEvent`)
   - `AppRelease.kt` (`AppId`, `UpdateStatus`, `AppRelease`, `DeviceUpdateStatus`)
   - `CameraCache.kt` (`CameraCapabilitiesCache`, `CameraPrefsCache`, `CameraSessionMetaCache`)
@@ -260,9 +260,9 @@ class PrivateBroadcastClient(private val client: SupabaseClient) {
 - `core/data-local/src/main/kotlin/com/livetracker/core/datalocal/`
   - `db/TraceDatabase.kt` (`@Database` with `JournalMode.WRITE_AHEAD_LOGGING`, `version = 1`, `exportSchema = true`)
   - `db/entity/LocationOutboxEntity.kt` (PK `(recorded_at, seq)` local; status `PENDING | SYNCING | QUARANTINED`)
-  - `db/entity/CameraCapabilitiesCacheEntity.kt` (`device_id` PK, `capabilities_hash`, `tracker_version_code`, `lenses_json`, `max_hw_encoder_instances`, `permission_flags_json`, `wiu_bg_capable`, `fetched_at`)
-  - `db/entity/CameraPrefsCacheEntity.kt` (`device_id` PK, `lens`, `flash`, `mode`, `force_access_enabled`)
-  - `db/entity/CameraSessionMetaCacheEntity.kt` (`session_id` PK, `device_id` indexed, `session_type`, `status`, `started_at`, `ended_at`, `end_reason`)
+  - `db/entity/CameraCapabilitiesCacheEntity.kt` (`device_id: String` PK, `capabilities_hash: String`, `tracker_version_code: Long`, `lenses_json: String` typed `{camera_id, lens_facing, flash, supports_480p15}`, `max_hw_encoder_instances: Int?`, `permission_flags_json: String` typed `{camera_granted, mic_granted}`, `wiu_bg_capable: Boolean`, `updated_at: Long`, `synced_at: Long`)
+  - `db/entity/CameraPrefsCacheEntity.kt` (`device_id: String` PK, `lens: String`, `flash: Boolean`, `mode: String`, `force_access_enabled: Boolean`)
+  - `db/entity/CameraSessionMetaCacheEntity.kt` (`session_id: String` PK, `device_id: String` indexed, `session_type: String`, `status: String`, `started_at: Long`, `ended_at: Long?`, `end_reason: String?`)
   - *(Note: `TrailPointCacheEntity` and `TrailCacheDao` are deferred from `3d` to `C11` Phase 5 per review decision.)*
   - `db/dao/LocationOutboxDao.kt` (transactional `enqueue`, `dequeueBatch(limit = 50)`, `deleteByKeys`, `markQuarantined`, `countPending`)
   - `db/dao/CameraCacheDao.kt` (upsert/read/invalidate per device, keep last 5 `media_sessions`, **hard security purge** by `device_id` or `clearAll()`)
@@ -327,7 +327,7 @@ class RoomCameraCacheRepository(
 
 **Files to create:**
 - `core/design-system/src/main/kotlin/com/livetracker/core/designsystem/theme/`
-  - `TraceTokens.kt` (Okabe-Ito palette constants incl. `#56B4E9` sky-blue Syncing, 48dp min touch target, spacing scale, corner radii)
+  - `TraceTokens.kt` (Okabe-Ito palette constants incl. `#56B4E9` sky-blue Syncing, `#0072B2` `IDLE_HEALTHY` with thin light/surface stroke on dark map tiles / dark mode for ≥3:1 non-text contrast against both light and dark surfaces, 48dp min touch target, spacing scale, corner radii)
   - `TraceTheme.kt` (Material 3 light/dark scheme wrapper)
 - `core/design-system/src/main/kotlin/com/livetracker/core/designsystem/component/`
   - `DeviceStateDot.kt` (colour + distinct shape per `DeviceHealthState` + animated `Syncing` ring)
@@ -364,7 +364,6 @@ class RoomCameraCacheRepository(
   - Rule 3: No `feature/*` imports another `feature/*` or `app-*`.
   - Rule 4: No empty `catch` blocks (enforces AGENTS.md Rule #7).
   - Rule 5: No `EncryptedSharedPreferences` anywhere.
-- *(If Open Question #4 chooses Spotless:)* update `gradle/libs.versions.toml`, `build.gradle.kts`, and `scripts/verify-phase.sh`.
 
 **Supports:** All features (enforced architectural guardrails).
 
@@ -430,7 +429,7 @@ class RoomCameraCacheRepository(
 Items in this plan that extend beyond the Gemini Phase 2 plan / `final-plan.md` (listed only — **not implemented here**):
 
 1. **Standard Okabe-Ito hex mapping** for the 4 `DeviceHealthState` values (Open Question #2) — only `#56B4E9` (Syncing) was explicitly pinned in `D4-loading-screens.md`.
-2. **Adding `TrailPointCacheEntity` / `TrailCacheDao` in `3d`** — creates the Room table early during Phase 3 to avoid a `TraceDatabase` v1→v2 migration immediately in `C11`.
+2. **`TrailPointCacheEntity` / `TrailCacheDao` — DEFERRED to `C11` (Phase 5):** confirmed NOT a Phase 3 addition (see `3d` note above).
 3. **Splitting `CameraCache` Room entities across `3d`** — mirrors `D5-camera-cache.md` (`camera_capabilities_cache`, `camera_prefs_cache`, `camera_session_meta_cache`), but exact column names (`lenses_json`, `permission_flags_json`) are proposed here and not yet frozen in `database-schema.md`.
 4. **Adding `kotlinx-serialization-json`, `kotlinx-coroutines-core/test`, `room-*`, `datastore`, `supabase-*`, and `compose-material3` library entries** to `gradle/libs.versions.toml` (not yet declared; `supabase-kt`/`room`/`datastore` currently exist only as `[versions]`).
 5. **Keeping `:core:data-supabase` and `:core:data-local` Hilt-free** — matches `architecture.md` §7, but needs confirmation that Controller DI modules will live strictly in `:app-controller`.
