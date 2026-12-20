@@ -329,7 +329,7 @@ class RoomCameraCacheRepository(
 
 **Files to create:**
 - `core/design-system/src/main/kotlin/com/livetracker/core/designsystem/theme/`
-  - `TraceTokens.kt` (Okabe-Ito palette constants incl. `#56B4E9` sky-blue Syncing, `#0072B2` `IDLE_HEALTHY` with thin light/surface stroke on dark map tiles / dark mode for ≥3:1 non-text contrast against both light and dark surfaces, 48dp min touch target, spacing scale, corner radii)
+  - `TraceTokens.kt` (Okabe-Ito palette constants incl. `#56B4E9` sky-blue Syncing, `#0072B2` `IDLE_HEALTHY` with `1.5.dp` light stroke `#F0F4F8` on dark map tiles / dark mode — verified WCAG 2.1 non-text contrast: `#0072B2` vs `#FFFFFF` = **5.19:1**, vs `#F8FAFC` = **4.96:1**, vs `#1C1B1F` = **3.30:1**, vs `#0B1117` = **3.66:1**; `#F0F4F8` stroke vs `#1C1B1F` = **15.50:1**, vs `#0B1117` = **17.17:1**, `#0072B2` fill vs `#F0F4F8` stroke = **4.69:1**, all ≥3:1; 48dp min touch target, spacing scale, corner radii)
   - `TraceTheme.kt` (Material 3 light/dark scheme wrapper)
 - `core/design-system/src/main/kotlin/com/livetracker/core/designsystem/component/`
   - `DeviceStateDot.kt` (colour + distinct shape per `DeviceHealthState` + animated `Syncing` ring)

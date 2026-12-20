@@ -11,6 +11,7 @@ class AndroidApplicationConventionPlugin : Plugin<Project> {
 
             extensions.configure<ApplicationExtension> {
                 compileSdk = TraceAndroidConfig.COMPILE_SDK
+                compileSdkMinor = TraceAndroidConfig.COMPILE_SDK_MINOR
 
                 defaultConfig {
                     minSdk = TraceAndroidConfig.MIN_SDK

@@ -4,6 +4,7 @@ import org.jetbrains.kotlin.gradle.dsl.KotlinBaseExtension
 
 internal object TraceAndroidConfig {
     const val COMPILE_SDK = 37
+    const val COMPILE_SDK_MINOR = 2
     const val TARGET_SDK = 36
     const val MIN_SDK = 34
     val JAVA_VERSION: JavaVersion = JavaVersion.VERSION_21

@@ -11,6 +11,7 @@ class AndroidLibraryConventionPlugin : Plugin<Project> {
 
             extensions.configure<LibraryExtension> {
                 compileSdk = TraceAndroidConfig.COMPILE_SDK
+                compileSdkMinor = TraceAndroidConfig.COMPILE_SDK_MINOR
 
                 defaultConfig {
                     minSdk = TraceAndroidConfig.MIN_SDK

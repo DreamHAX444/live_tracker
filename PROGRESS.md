@@ -1,5 +1,34 @@
 # PROGRESS.md — running log (newest at top)
 
+## 2026-12-20 — Phase 3e (`:core:design-system`) complete (NOT committed yet)
+
+- **SDK & Tracker hygiene unblocks:**
+  - Verified `android-37.2` installed under `%LOCALAPPDATA%\Android\Sdk\platforms`.
+  - Set `COMPILE_SDK_MINOR = 2` in `build-logic/convention/src/main/kotlin/AndroidConfig.kt` and wired `compileSdkMinor` in `AndroidApplicationConventionPlugin.kt` + `AndroidLibraryConventionPlugin.kt` (`TARGET_SDK = 36`, `MIN_SDK = 34`, `compose-bom = "2026.12.00"` untouched).
+  - Removed `implementation(project(":feature:placeholder"))` from `app-tracker/build.gradle.kts` so `:app-tracker` no longer transitively depends on `:core:design-system`. (`app-controller` and `:feature:placeholder` untouched.)
+- **`:core:design-system` implemented (zero feature screens, zero hardcoded health colors):**
+  - Added BOM-managed `compose-ui`, `compose-foundation`, `compose-material3`, `compose-ui-tooling-preview` to `gradle/libs.versions.toml` (no version bumped) and applied `trace.android.compose` + `api(project(":core:domain"))` in `core/design-system/build.gradle.kts`.
+  - Added `.editorconfig` with `ktlint_function_naming_ignore_when_annotated_with = Composable` for Compose PascalCase conventions.
+  - Theme: `TraceTokens.kt` (Okabe-Ito `#009E73` `ONLINE_LIVE`, `#56B4E9` `Syncing`, `#0072B2` `IDLE_HEALTHY`, `#E69F00` `DEGRADED`, `#D55E00` `OFFLINE_UNKNOWN`, 48dp min touch target, spacing/radii, WCAG 2.1 luminance/contrast helper), `TraceTheme.kt`.
+  - **`#0072B2` `IDLE_HEALTHY` stroke + verified WCAG 2.1 non-text contrast:** `1.5.dp` light stroke `#F0F4F8` on dark surfaces / dark map tiles (`#0072B2` vs `#FFFFFF` = **5.19:1**, vs `#F8FAFC` = **4.96:1**, vs `#1C1B1F` = **3.30:1**, vs `#0B1117` = **3.66:1**; `#F0F4F8` stroke vs `#1C1B1F` = **15.50:1**, vs `#0B1117` = **17.17:1**; `#0072B2` fill vs `#F0F4F8` stroke = **4.69:1** — all ≥3:1).
+  - Components: `DeviceStateDot.kt` (distinct shape per state + pulsing ring), `TransportSignalBadge.kt`, `SyncingChip.kt`, `LoadingEscalationBanner.kt` (D4 ladder + 5 s resume grace, zero false `OFFLINE_UNKNOWN`), `NamedLoadingSkeleton.kt`, `PostPinLoadingView.kt` (`"Restoring session…"` → `"Loading devices…"`, no pre-PIN fleet state implied).
+  - Unit tests: `LoadingEscalationPolicyTest` (6/6 passed), `DeviceStateAndContrastTest` (3/3 passed).
+- **Verification (re-run after verifier fixes):** `./scripts/verify-phase.sh` → **`verify-phase.sh: GATE GREEN`** (`connectedDebugAndroidTest` SKIPPED — no device/emulator attached). Verbatim tail from `task-60.log`:
+  ```text
+  BUILD SUCCESSFUL in 5s
+  57 actionable tasks: 3 executed, 50 from cache, 4 up-to-date
+  Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.9.4/userguide/configuration_cache_enabling.html
+  No device/emulator attached — instrumented tests SKIPPED and recorded as blocked.
+  Record the block in PROGRESS.md with device/emulator details; do not silently skip.
+  verify-phase.sh: GATE GREEN
+  ```
+- **Verifier findings fixed (pre-commit cleanup):**
+  - Deleted untracked `hs_err_pid12532.log` and `replay_pid12532.log` from repo root; added `hs_err_pid*.log` and `replay_pid*.log` to `.gitignore`.
+  - Added the 3 missing `>= 3.0` contrast assertions in `DeviceStateAndContrastTest.kt` (`#0072B2` vs `#F8FAFC`, `#1C1B1F`, `#0B1117`).
+  - Updated `#0072B2` vs `#F0F4F8` rounding `4.68:1` → `4.69:1` in `PROGRESS.md` and `docs/phase-3-shared-core-plan.md`.
+  - Marked older `PROGRESS.md` `3e NOT started` line as `*(historical — 3e subsequently completed above)*`.
+- **Remaining in Phase 3:** `3f` (Konsist architecture tests only — Spotless dropped). Not committed; `3f` NOT started.
+
 ## 2026-12-20 — Phase 3c verifier fixes + Phase 3d (`:core:data-local`) complete (NOT committed yet)
 
 - **3c verifier fixes applied (4 non-blocking findings):**
@@ -24,7 +53,7 @@
   Record the block in PROGRESS.md with device/emulator details; do not silently skip.
   verify-phase.sh: GATE GREEN
   ```
-- **Remaining in Phase 3:** `3e` (`:core:design-system`), `3f` (Konsist only). Not committed; `3e` NOT started.
+- **Remaining in Phase 3:** `3e` (`:core:design-system`), `3f` (Konsist only). Not committed; `3e` NOT started. *(historical — `3e` subsequently completed above)*
 
 ## 2026-12-20 — Phase 3c (`:core:data-supabase`) complete (NOT committed yet)
 

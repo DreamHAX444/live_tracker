@@ -18,5 +18,4 @@ dependencies {
     implementation(project(":core:data-supabase"))
     implementation(project(":core:data-local"))
     implementation(project(":core:navigation"))
-    implementation(project(":feature:placeholder"))
 }
