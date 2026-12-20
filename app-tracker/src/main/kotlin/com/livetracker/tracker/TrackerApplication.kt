@@ -2,17 +2,28 @@ package com.livetracker.tracker
 
 import android.app.Application
 import android.util.Log
+import androidx.work.Configuration
 import com.livetracker.tracker.bg.BgGraph
 
 /**
  * Headless tracker Application entrypoint (B1):
  * - Branches strictly on process name.
  * - Initializes manual DI BgGraph ONLY inside the :bg process.
+ * - Configures WorkManager to run in :bg via Configuration.Provider (on-demand init).
  * - Zero UI init, zero notifications, zero SupabaseClient in the main process.
  */
-class TrackerApplication : Application() {
+class TrackerApplication :
+    Application(),
+    Configuration.Provider {
     var bgGraph: BgGraph? = null
         private set
+
+    override val workManagerConfiguration: Configuration
+        get() =
+            Configuration
+                .Builder()
+                .setDefaultProcessName("$packageName$BG_PROCESS_SUFFIX")
+                .build()
 
     override fun onCreate() {
         super.onCreate()

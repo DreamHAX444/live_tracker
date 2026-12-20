@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Network & background location (zero POST_NOTIFICATIONS, zero excluded permissions) -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -27,6 +28,26 @@
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
-        android:usesCleartextTraffic="false" />
+        android:usesCleartextTraffic="false">
+
+        <!-- Disable default WorkManager startup so TrackerApplication.workManagerConfiguration runs in :bg. -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                android:value="androidx.startup"
+                tools:node="remove" />
+        </provider>
+
+        <!-- Bind WorkManager's JobScheduler service directly to :bg where BgGraph lives. -->
+        <service
+            android:name="androidx.work.impl.background.systemjob.SystemJobService"
+            android:process=":bg"
+            tools:replace="android:process" />
+
+    </application>
 
 </manifest>

@@ -9,6 +9,7 @@ import com.livetracker.core.datalocal.db.entity.LocationOutboxEntity
 import kotlinx.coroutines.flow.Flow
 
 @Dao
+@Suppress("TooManyFunctions")
 interface LocationOutboxDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun enqueue(entity: LocationOutboxEntity): Long
@@ -84,6 +85,37 @@ interface LocationOutboxDao {
     ) {
         keys.forEach { (recordedAt, seq) -> markQuarantined(recordedAt, seq, reason) }
     }
+
+    @Query(
+        """
+        UPDATE location_outbox
+        SET status = :pendingStatus
+        WHERE recorded_at = :recordedAt AND seq = :seq AND status = :syncingStatus
+        """,
+    )
+    suspend fun resetSyncingRowToPending(
+        recordedAt: Long,
+        seq: Long,
+        syncingStatus: String = LocationOutboxEntity.STATUS_SYNCING,
+        pendingStatus: String = LocationOutboxEntity.STATUS_PENDING,
+    )
+
+    @Transaction
+    suspend fun resetSyncingToPending(keys: List<Pair<Long, Long>>) {
+        keys.forEach { (recordedAt, seq) -> resetSyncingRowToPending(recordedAt, seq) }
+    }
+
+    @Query(
+        """
+        UPDATE location_outbox
+        SET status = :pendingStatus
+        WHERE status = :syncingStatus
+        """,
+    )
+    suspend fun resetAllSyncingToPending(
+        syncingStatus: String = LocationOutboxEntity.STATUS_SYNCING,
+        pendingStatus: String = LocationOutboxEntity.STATUS_PENDING,
+    ): Int
 
     @Query("SELECT COUNT(*) FROM location_outbox WHERE status = :status")
     fun countPending(status: String = LocationOutboxEntity.STATUS_PENDING): Flow<Int>

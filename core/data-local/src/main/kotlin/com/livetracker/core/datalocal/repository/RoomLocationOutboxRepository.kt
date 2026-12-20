@@ -42,6 +42,13 @@ class RoomLocationOutboxRepository(
         dao.markQuarantinedBatch(keys, reason)
     }
 
+    suspend fun resetSyncingToPending(keys: List<Pair<Long, Long>>) {
+        if (keys.isEmpty()) return
+        dao.resetSyncingToPending(keys)
+    }
+
+    suspend fun resetAllSyncingToPending(): Int = dao.resetAllSyncingToPending()
+
     override fun observePendingCount(): Flow<Int> = dao.countPending()
 
     companion object {

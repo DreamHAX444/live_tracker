@@ -45,4 +45,6 @@ dependencies {
     implementation(project(":core:data-local"))
     implementation(project(":core:navigation"))
     implementation(libs.tink.android)
+    implementation(libs.play.services.location)
+    implementation(libs.work.runtime.ktx)
 }
