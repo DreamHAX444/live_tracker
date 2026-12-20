@@ -25,7 +25,7 @@ data class EnrollmentStatusResult(
 
 data class EnrollmentWindow(
     val id: String,
-    val openedBy: String,
+    val openedBy: String? = null,
     val openedAtIso: String,
     val expiresAtIso: String,
     val closedAtIso: String? = null,

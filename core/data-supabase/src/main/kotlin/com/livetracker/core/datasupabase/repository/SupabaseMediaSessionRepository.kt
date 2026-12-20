@@ -56,7 +56,7 @@ class SupabaseMediaSessionRepository(
                 }
         ) {
             is AppResult.Failure -> call
-            is AppResult.Success -> mapSession(call.value, "", null, MediaSessionType.VIDEO)
+            is AppResult.Success -> mapSession(call.value, null, null, null)
         }
 
     override suspend fun endSession(
@@ -85,9 +85,9 @@ class SupabaseMediaSessionRepository(
 
     private fun mapSession(
         dto: MediaSessionRpcResponseDto,
-        fallbackDeviceId: String,
+        fallbackDeviceId: String?,
         controllerId: String?,
-        fallbackType: MediaSessionType,
+        fallbackType: MediaSessionType?,
     ): AppResult<MediaSession> =
         if (!dto.ok) {
             AppResult.Failure(mapDomainErrorCode(dto.errorCode ?: "MEDIA_SESSION_FAILED"))
@@ -98,12 +98,15 @@ class SupabaseMediaSessionRepository(
                     id = requireNotNull(dto.sessionId),
                     deviceId = dto.deviceId ?: fallbackDeviceId,
                     controllerId = controllerId,
-                    sessionType = MediaSessionType.entries.firstOrNull { it.name == dto.sessionType } ?: fallbackType,
+                    sessionType =
+                        dto.sessionType?.let { raw ->
+                            MediaSessionType.entries.firstOrNull { it.name == raw }
+                        } ?: fallbackType,
                     status =
                         MediaSessionStatus.entries.firstOrNull { it.name == dto.status }
                             ?: MediaSessionStatus.NEGOTIATING,
-                    startedAtIso = leaseExpires,
-                    lastSeenAtIso = leaseExpires,
+                    startedAtIso = null,
+                    lastSeenAtIso = null,
                     leaseExpiresAtIso = leaseExpires,
                 )
             }.fold(

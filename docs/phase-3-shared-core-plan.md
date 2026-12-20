@@ -199,7 +199,9 @@ enum class UpdateStatus { PENDING, DOWNLOADING, VERIFIED, INSTALLED, FAILED }
     - `SupabaseEnrollmentRepository.kt`
     - `SupabaseMediaSessionRepository.kt`
     - `SupabaseHealthSnapshotRepository.kt`
+    - `SupabaseDeviceRepository.kt`
     - `SupabaseEphemeralTransferClient.kt` (invokes `create-ephemeral-transfer-url`)
+  - *(Note: 8 repository/client classes across 8 files. Verifier fixes applied in `3c` follow-up: `MediaSession.deviceId`/`sessionType`/`startedAtIso`/`lastSeenAtIso` and `EnrollmentWindow.openedBy` are nullable because `start_media_session`/`renew_media_session`/`open_enrollment_window` do not return those fields.)*
 - `core/data-supabase/src/test/kotlin/com/livetracker/core/datasupabase/`
   - `SafeSupabaseCallTest.kt`
   - `AuthSessionManagerTest.kt` (mutex serialization, 80% threshold, offline = paused not logout)

@@ -1,5 +1,31 @@
 # PROGRESS.md — running log (newest at top)
 
+## 2026-12-20 — Phase 3c verifier fixes + Phase 3d (`:core:data-local`) complete (NOT committed yet)
+
+- **3c verifier fixes applied (4 non-blocking findings):**
+  1. Split `SupabaseDeviceRepository` out of `SupabaseHealthSnapshotRepository.kt` into its own file `core/data-supabase/src/main/kotlin/com/livetracker/core/datasupabase/repository/SupabaseDeviceRepository.kt` (now **8 repository/client classes across 8 files**, listed explicitly in `docs/phase-3-shared-core-plan.md` §1 `3c`).
+  2. `MediaSession` (`:core:domain`): made `deviceId`, `sessionType`, `startedAtIso`, `lastSeenAtIso` nullable; `SupabaseMediaSessionRepository` no longer substitutes `""`, `MediaSessionType.VIDEO`, or `leaseExpires` when RPC omits those fields.
+  3. `EnrollmentWindow` (`:core:domain`): made `openedBy` nullable; `SupabaseEnrollmentRepository` returns `null` when `open_enrollment_window` omits `opened_by`.
+  4. Removed silent `runCatching { ... }.getOrNull()` in `DataStoreSessionManager` (now logs `SerializationException` / `IllegalArgumentException` with context) and `SupabaseHealthSnapshotRepository` (now logs AND returns `AppResult.Failure(AppError.Validation("forensicsJson", ...))`).
+- **3d (`:core:data-local`) implemented (zero Hilt, zero `EncryptedSharedPreferences`):**
+  - Catalog additions (`gradle/libs.versions.toml`): `room-runtime`, `room-ktx`, `room-compiler` (KSP), `room-testing`, `datastore` (`1.2.1`). **KSP `2.3.15` + Room `2.8.5` + Kotlin `2.5.0` compiled cleanly** (no version bumps needed).
+  - Updated `CameraCache.kt` (`:core:domain`) to Gemini-corrected pinned types (`trackerVersionCode: Long`, `maxHwEncoderInstances: Int?`, `updatedAtEpochMillis: Long`, `syncedAtEpochMillis: Long`, `flash: Boolean`, `startedAtEpochMillis: Long`, `endedAtEpochMillis: Long?`).
+  - Room WAL database: `TraceDatabase` (`version = 1`, `exportSchema = true`, `JournalMode.WRITE_AHEAD_LOGGING`), `TraceDatabaseFactory`.
+  - Entities & DAOs: `LocationOutboxEntity` / `LocationOutboxDao`, `CameraCapabilitiesCacheEntity` (+ typed `CameraLensDescriptorDto`, `CameraPermissionFlagsDto`), `CameraPrefsCacheEntity`, `CameraSessionMetaCacheEntity` / `CameraCacheDao`. **NO `TrailPointCacheEntity` / `TrailCacheDao` (deferred to `C11` Phase 5).**
+  - Crypto & DataStore: `TinkAeadProvider` (Android Keystore + `KeyTemplates.get("AES256_GCM")`), `EncryptedPreviewStore` (`camera_cache/<device_id>/last_preview.enc`, 5-frame LRU, 120 KB cap, 7-day prune, Tink AEAD), `TinkAeadSerializer`, `EncryptedSessionStore` (implements `TokenStore` with `ReplaceFileCorruptionHandler`).
+  - Repositories & template: `RoomLocationOutboxRepository`, `RoomCameraCacheRepository`, `src/main/res/xml/trace_backup_rules_hint.xml`.
+  - Unit tests: `TinkAeadSerializerTest`, `LocationOutboxModelTest`, `CameraCachePolicyTest`.
+- **Verification:** `./scripts/verify-phase.sh` → **`verify-phase.sh: GATE GREEN`** (`connectedDebugAndroidTest` SKIPPED — no device/emulator attached). Verbatim tail from `task-158.log`:
+  ```text
+  BUILD SUCCESSFUL in 11s
+  52 actionable tasks: 17 executed, 31 from cache, 4 up-to-date
+  Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.9.4/userguide/configuration_cache_enabling.html
+  No device/emulator attached — instrumented tests SKIPPED and recorded as blocked.
+  Record the block in PROGRESS.md with device/emulator details; do not silently skip.
+  verify-phase.sh: GATE GREEN
+  ```
+- **Remaining in Phase 3:** `3e` (`:core:design-system`), `3f` (Konsist only). Not committed; `3e` NOT started.
+
 ## 2026-12-20 — Phase 3c (`:core:data-supabase`) complete (NOT committed yet)
 
 - Applied all 5 plan corrections to [docs/phase-3-shared-core-plan.md](file:///c:/Users/ZNS/Music/Live_Tracker/docs/phase-3-shared-core-plan.md):
@@ -20,7 +46,7 @@
   - 7 DTO files + 7 repository/client implementations (`SupabaseLeaseRepository`, `SupabaseLocationSyncRepository`, `SupabaseCommandRepository`, `SupabaseEnrollmentRepository`, `SupabaseMediaSessionRepository`, `SupabaseHealthSnapshotRepository`, `SupabaseDeviceRepository`, `SupabaseEphemeralTransferClient` with `45_000_000` B decimal cap).
   - 4 unit tests: `SupabaseConfigTest`, `SafeSupabaseCallTest`, `AuthSessionManagerTest`, `DtoSerializationTest`.
 - **Verification:** `./scripts/verify-phase.sh` → **`verify-phase.sh: GATE GREEN`** (`connectedDebugAndroidTest` SKIPPED — no device/emulator attached).
-- **Remaining in Phase 3:** `3d` (`:core:data-local`), `3e` (`:core:design-system`), `3f` (Konsist only). Not committed; `3d` NOT started.
+- **Remaining in Phase 3:** `3d` (`:core:data-local`), `3e` (`:core:design-system`), `3f` (Konsist only). Not committed; `3d` NOT started. *(historical — `3d` subsequently completed above)*
 
 ## 2026-12-20 — Phase 3a (cleanup) + 3b (`:core:common` + `:core:domain`) complete (NOT committed yet)
 

@@ -2,22 +2,25 @@ package com.livetracker.core.domain.model
 
 /**
  * Models for D5 camera cache (Room metadata + encrypted preview reference).
+ * Field types match Gemini-corrected Phase 3d Room schema (updated_at + synced_at,
+ * tracker_version_code: Long, max_hw_encoder_instances: Int?, flash: Boolean).
  */
 data class CameraCapabilitiesCache(
     val deviceId: String,
     val capabilitiesHash: String,
-    val trackerVersionCode: Int,
+    val trackerVersionCode: Long,
     val lensesJson: String,
-    val maxHwEncoderInstances: Int,
+    val maxHwEncoderInstances: Int?,
     val permissionFlagsJson: String,
     val wiuBgCapable: Boolean,
-    val fetchedAtEpochMillis: Long,
+    val updatedAtEpochMillis: Long,
+    val syncedAtEpochMillis: Long,
 )
 
 data class CameraPrefsCache(
     val deviceId: String,
     val lens: String,
-    val flash: String,
+    val flash: Boolean,
     val mode: String,
     val forceAccessEnabled: Boolean,
 )
@@ -27,8 +30,8 @@ data class CameraSessionMetaCache(
     val deviceId: String,
     val sessionType: MediaSessionType,
     val status: MediaSessionStatus,
-    val startedAtIso: String,
-    val endedAtIso: String? = null,
+    val startedAtEpochMillis: Long,
+    val endedAtEpochMillis: Long? = null,
     val endReason: String? = null,
 )
 

@@ -165,7 +165,7 @@ class SupabaseEnrollmentRepository(
             runCatching {
                 EnrollmentWindow(
                     id = requireNotNull(dto.windowId),
-                    openedBy = "",
+                    openedBy = null,
                     openedAtIso = requireNotNull(dto.openedAt),
                     expiresAtIso = requireNotNull(dto.expiresAt),
                     maxDevices = dto.maxDevices ?: fallbackMax,

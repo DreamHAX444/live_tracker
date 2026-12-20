@@ -20,13 +20,13 @@ enum class MediaSessionStatus {
 
 data class MediaSession(
     val id: String,
-    val deviceId: String,
+    val deviceId: String? = null,
     val controllerId: String? = null,
     val startedBy: String? = null,
-    val sessionType: MediaSessionType,
+    val sessionType: MediaSessionType? = null,
     val status: MediaSessionStatus,
-    val startedAtIso: String,
-    val lastSeenAtIso: String,
+    val startedAtIso: String? = null,
+    val lastSeenAtIso: String? = null,
     val leaseExpiresAtIso: String,
     val endedAtIso: String? = null,
     val endReason: String? = null,
