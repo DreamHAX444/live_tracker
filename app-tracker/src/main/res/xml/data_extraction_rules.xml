@@ -2,7 +2,7 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="trace_tink_keyset_prefs.xml" />
-        <exclude domain="file" path="datastore/trace_auth_session.pb" />
+        <exclude domain="file" path="datastore/" />
         <exclude domain="file" path="camera_cache/" />
         <exclude domain="database" path="trace.db" />
         <exclude domain="database" path="trace.db-wal" />
@@ -10,7 +10,7 @@
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="trace_tink_keyset_prefs.xml" />
-        <exclude domain="file" path="datastore/trace_auth_session.pb" />
+        <exclude domain="file" path="datastore/" />
         <exclude domain="file" path="camera_cache/" />
         <exclude domain="database" path="trace.db" />
         <exclude domain="database" path="trace.db-wal" />

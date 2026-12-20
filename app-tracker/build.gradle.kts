@@ -55,4 +55,7 @@ dependencies {
     implementation(libs.play.services.location)
     implementation(libs.work.runtime.ktx)
     implementation(libs.firebase.messaging)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
 }

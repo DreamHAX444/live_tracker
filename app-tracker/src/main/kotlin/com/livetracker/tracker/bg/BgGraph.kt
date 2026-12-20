@@ -20,11 +20,15 @@ import com.livetracker.core.datasupabase.SupabaseConfig
 import com.livetracker.core.datasupabase.auth.AuthSessionManager
 import com.livetracker.core.datasupabase.repository.SupabaseDeviceRepository
 import com.livetracker.core.datasupabase.repository.SupabaseEnrollmentRepository
+import com.livetracker.core.datasupabase.repository.SupabaseEphemeralTransferClient
 import com.livetracker.core.datasupabase.repository.SupabaseHealthSnapshotRepository
+import com.livetracker.core.datasupabase.repository.SupabaseLeaseRepository
+import com.livetracker.core.datasupabase.repository.SupabaseMediaSessionRepository
 import com.livetracker.core.domain.model.EnrollmentStatus
 import com.livetracker.core.domain.model.TrackerPowerState
 import com.livetracker.core.domain.repository.RefreshOutcome
 import com.livetracker.core.domain.statemachine.TrackerStateMachine
+import com.livetracker.core.domain.update.ReleaseVerifier
 import com.livetracker.tracker.BuildConfig
 import com.livetracker.tracker.bg.forensics.ExitReasonCollector
 import com.livetracker.tracker.bg.oem.OemPostureDetector
@@ -142,6 +146,25 @@ class BgGraph(
     val healthSnapshotRepository: SupabaseHealthSnapshotRepository? by lazy {
         val client = supabaseClient ?: return@lazy null
         SupabaseHealthSnapshotRepository(client = client, json = Json { ignoreUnknownKeys = true })
+    }
+
+    val mediaSessionRepository: SupabaseMediaSessionRepository? by lazy {
+        val client = supabaseClient ?: return@lazy null
+        SupabaseMediaSessionRepository(client)
+    }
+
+    val leaseRepository: SupabaseLeaseRepository? by lazy {
+        val client = supabaseClient ?: return@lazy null
+        SupabaseLeaseRepository(client)
+    }
+
+    val ephemeralTransferClient: SupabaseEphemeralTransferClient? by lazy {
+        val client = supabaseClient ?: return@lazy null
+        SupabaseEphemeralTransferClient(client)
+    }
+
+    val releaseVerifier: ReleaseVerifier by lazy {
+        ReleaseVerifier()
     }
 
     val oemPostureDetector: OemPostureDetector by lazy {
