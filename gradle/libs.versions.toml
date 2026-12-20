@@ -26,6 +26,7 @@ ktlint-gradle = "15.0.1"
 konsist = "0.18.1"
 play-services-location = "21.4.0"
 work = "2.12.0"
+firebase-messaging = "26.0.2"
 
 [libraries]
 # Build-logic convention plugin dependencies
@@ -67,6 +68,7 @@ supabase-functions = { module = "io.github.jan-tennert.supabase:functions-kt" }
 konsist = { module = "com.lemonappdev:konsist", version.ref = "konsist" }
 play-services-location = { module = "com.google.android.gms:play-services-location", version.ref = "play-services-location" }
 work-runtime-ktx = { module = "androidx.work:work-runtime-ktx", version.ref = "work" }
+firebase-messaging = { module = "com.google.firebase:firebase-messaging", version.ref = "firebase-messaging" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

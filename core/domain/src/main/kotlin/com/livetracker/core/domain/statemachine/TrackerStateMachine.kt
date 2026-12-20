@@ -33,6 +33,7 @@ class TrackerStateMachine(
     private val clock: Clock,
     private val onLog: (String) -> Unit = {},
     initialSnapshot: TrackerStateSnapshot = TrackerStateSnapshot(),
+    private val onStateApplied: ((TrackerStateSnapshot) -> Unit)? = null,
 ) {
     private val lock = Any()
     private var current: TrackerStateSnapshot = initialSnapshot
@@ -44,69 +45,81 @@ class TrackerStateMachine(
         targetState: TrackerPowerState,
         incomingSeq: Long,
         reason: String,
-    ): TransitionResult =
-        synchronized(lock) {
-            if (incomingSeq <= current.stateSeq) {
-                val msg =
-                    "Rejected out-of-order transition: target=$targetState " +
-                        "incomingSeq=$incomingSeq <= currentSeq=${current.stateSeq} reason=$reason"
-                onLog(msg)
-                return TransitionResult.Rejected(reason = msg, currentSnapshot = current)
-            }
-
-            val now = clock.nowEpochMillis()
-            val nextAwakeSince =
-                when (targetState) {
-                    TrackerPowerState.SLEEP_STANDBY -> null
-                    TrackerPowerState.AWAKE_LIVE,
-                    TrackerPowerState.MEDIA_ACTIVE,
-                    -> current.awakeSinceEpochMillis ?: now
+    ): TransitionResult {
+        val result =
+            synchronized(lock) {
+                if (incomingSeq <= current.stateSeq) {
+                    val msg =
+                        "Rejected out-of-order transition: target=$targetState " +
+                            "incomingSeq=$incomingSeq <= currentSeq=${current.stateSeq} reason=$reason"
+                    onLog(msg)
+                    return@synchronized TransitionResult.Rejected(reason = msg, currentSnapshot = current)
                 }
 
-            val next =
-                TrackerStateSnapshot(
-                    powerState = targetState,
-                    stateSeq = incomingSeq,
-                    awakeSinceEpochMillis = nextAwakeSince,
-                    lastReason = reason,
-                )
-            current = next
-            onLog(
-                "Applied transition: ${next.powerState} seq=${next.stateSeq} " +
-                    "awakeSince=${next.awakeSinceEpochMillis} reason=$reason",
-            )
-            TransitionResult.Applied(next)
-        }
+                val now = clock.nowEpochMillis()
+                val nextAwakeSince =
+                    when (targetState) {
+                        TrackerPowerState.SLEEP_STANDBY -> null
+                        TrackerPowerState.AWAKE_LIVE,
+                        TrackerPowerState.MEDIA_ACTIVE,
+                        -> current.awakeSinceEpochMillis ?: now
+                    }
 
-    fun enforceWakeCeiling(): TransitionResult =
-        synchronized(lock) {
-            val awakeSince = current.awakeSinceEpochMillis
-            if (current.powerState == TrackerPowerState.SLEEP_STANDBY || awakeSince == null) {
-                return TransitionResult.Rejected(
-                    reason = "Already in SLEEP_STANDBY",
-                    currentSnapshot = current,
+                val next =
+                    TrackerStateSnapshot(
+                        powerState = targetState,
+                        stateSeq = incomingSeq,
+                        awakeSinceEpochMillis = nextAwakeSince,
+                        lastReason = reason,
+                    )
+                current = next
+                onLog(
+                    "Applied transition: ${next.powerState} seq=${next.stateSeq} " +
+                        "awakeSince=${next.awakeSinceEpochMillis} reason=$reason",
                 )
+                TransitionResult.Applied(next)
             }
-
-            val now = clock.nowEpochMillis()
-            if (!WakeCeilingPolicy.isCeilingExceeded(awakeSinceEpochMillis = awakeSince, nowEpochMillis = now)) {
-                return TransitionResult.Rejected(
-                    reason = "Wake ceiling not exceeded",
-                    currentSnapshot = current,
-                )
-            }
-
-            val next =
-                TrackerStateSnapshot(
-                    powerState = TrackerPowerState.SLEEP_STANDBY,
-                    stateSeq = current.stateSeq + 1L,
-                    awakeSinceEpochMillis = null,
-                    lastReason = WAKE_CEILING_REASON,
-                )
-            current = next
-            onLog("Wake ceiling exceeded — forced SLEEP_STANDBY seq=${next.stateSeq}")
-            TransitionResult.Applied(next)
+        if (result is TransitionResult.Applied) {
+            onStateApplied?.invoke(result.snapshot)
         }
+        return result
+    }
+
+    fun enforceWakeCeiling(): TransitionResult {
+        val result =
+            synchronized(lock) {
+                val awakeSince = current.awakeSinceEpochMillis
+                if (current.powerState == TrackerPowerState.SLEEP_STANDBY || awakeSince == null) {
+                    return@synchronized TransitionResult.Rejected(
+                        reason = "Already in SLEEP_STANDBY",
+                        currentSnapshot = current,
+                    )
+                }
+
+                val now = clock.nowEpochMillis()
+                if (!WakeCeilingPolicy.isCeilingExceeded(awakeSinceEpochMillis = awakeSince, nowEpochMillis = now)) {
+                    return@synchronized TransitionResult.Rejected(
+                        reason = "Wake ceiling not exceeded",
+                        currentSnapshot = current,
+                    )
+                }
+
+                val next =
+                    TrackerStateSnapshot(
+                        powerState = TrackerPowerState.SLEEP_STANDBY,
+                        stateSeq = current.stateSeq + 1L,
+                        awakeSinceEpochMillis = null,
+                        lastReason = WAKE_CEILING_REASON,
+                    )
+                current = next
+                onLog("Wake ceiling exceeded — forced SLEEP_STANDBY seq=${next.stateSeq}")
+                TransitionResult.Applied(next)
+            }
+        if (result is TransitionResult.Applied) {
+            onStateApplied?.invoke(result.snapshot)
+        }
+        return result
+    }
 
     fun remainingWakeMillis(): Long =
         synchronized(lock) {

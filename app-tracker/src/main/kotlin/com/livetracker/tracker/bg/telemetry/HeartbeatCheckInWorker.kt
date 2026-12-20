@@ -1,0 +1,148 @@
+package com.livetracker.tracker.bg.telemetry
+
+import android.content.Context
+import android.util.Log
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import com.google.firebase.messaging.FirebaseMessaging
+import com.livetracker.core.common.AppResult
+import com.livetracker.core.datalocal.repository.RoomLocationOutboxRepository
+import com.livetracker.core.datasupabase.repository.SupabaseDeviceRepository
+import com.livetracker.core.domain.policy.FcmWakePolicy
+import com.livetracker.core.domain.policy.HeartbeatPolicy
+import com.livetracker.tracker.TrackerApplication
+import com.livetracker.tracker.bg.BgGraph
+import com.livetracker.tracker.bg.fcm.TraceFirebaseMessagingService
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+
+/**
+ * WorkManager periodic check-in worker (B7 sleep 15-30 min heartbeat + B4 15-min FCM fallback).
+ * Runs in `:bg` via TrackerApplication's WorkManager Configuration.Provider.
+ * Strict silence before enrollment.
+ */
+class HeartbeatCheckInWorker(
+    appContext: Context,
+    params: WorkerParameters,
+) : CoroutineWorker(appContext, params) {
+    override suspend fun doWork(): Result {
+        val bgGraph = resolveBgGraph()
+        val deviceId = bgGraph?.persistedEnrolledDeviceId()
+        val healthRepo = bgGraph?.healthSnapshotRepository
+        val deviceRepo = bgGraph?.deviceRepository
+
+        return when {
+            bgGraph == null -> {
+                Log.e(TAG, "BgGraph unavailable; HeartbeatCheckInWorker must run in :bg")
+                Result.failure()
+            }
+
+            deviceId.isNullOrBlank() -> {
+                Log.i(TAG, "Tracker not enrolled yet; keeping heartbeat silent")
+                Result.success()
+            }
+
+            healthRepo == null || deviceRepo == null -> {
+                Log.w(TAG, "Supabase repositories unavailable (missing keys?)")
+                Result.failure()
+            }
+
+            else -> {
+                bgGraph.oemPostureDetector.reportDevicePosture(deviceRepo)
+                refreshFcmTokenIfDue(bgGraph, deviceRepo)
+                val outboxRepo = RoomLocationOutboxRepository(bgGraph.database.locationOutboxDao())
+                when (bgGraph.heartbeatScheduler.sendOneHeartbeat(deviceId, healthRepo, outboxRepo)) {
+                    is AppResult.Success -> Result.success()
+                    is AppResult.Failure -> Result.retry()
+                }
+            }
+        }
+    }
+
+    private suspend fun refreshFcmTokenIfDue(
+        bgGraph: BgGraph,
+        deviceRepo: SupabaseDeviceRepository,
+    ) {
+        val lastRegistered = TraceFirebaseMessagingService.lastTokenRegisteredEpochMs(applicationContext)
+        val now = bgGraph.clock.nowEpochMillis()
+        if (!FcmWakePolicy.isTokenRefreshDue(lastRegisteredEpochMs = lastRegistered, nowEpochMs = now)) {
+            return
+        }
+        val token = fetchCurrentFcmToken() ?: return
+        when (val res = deviceRepo.registerDevicePushToken(token)) {
+            is AppResult.Success -> {
+                TraceFirebaseMessagingService.saveTokenTimestamp(applicationContext, now)
+                Log.i(TAG, "Monthly FCM token refresh registered")
+            }
+
+            is AppResult.Failure -> Log.w(TAG, "Monthly FCM token refresh failed: ${res.error}")
+        }
+    }
+
+    private suspend fun fetchCurrentFcmToken(): String? =
+        try {
+            suspendCancellableCoroutine { cont ->
+                FirebaseMessaging
+                    .getInstance()
+                    .token
+                    .addOnCompleteListener { task ->
+                        if (cont.isActive) {
+                            cont.resume(if (task.isSuccessful) task.result else null)
+                        }
+                    }
+            }
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "FirebaseMessaging unavailable (missing google-services.json?): ${e.message}")
+            null
+        }
+
+    private fun resolveBgGraph(): BgGraph? = (applicationContext as? TrackerApplication)?.bgGraph
+
+    companion object {
+        private const val TAG = "HeartbeatCheckInWorker"
+        const val UNIQUE_PERIODIC_NAME: String = "trace_heartbeat_checkin_periodic"
+        const val UNIQUE_ONE_TIME_NAME: String = "trace_heartbeat_checkin_once"
+
+        private fun connectedConstraints(): Constraints =
+            Constraints
+                .Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+
+        fun schedulePeriodicCheckIn(
+            context: Context,
+            intervalMinutes: Long = HeartbeatPolicy.DEFAULT_SLEEP_CHECKIN_MINUTES,
+        ) {
+            val safeMinutes = HeartbeatPolicy.clampSleepCheckInMinutes(intervalMinutes)
+            val request =
+                PeriodicWorkRequestBuilder<HeartbeatCheckInWorker>(safeMinutes, TimeUnit.MINUTES)
+                    .setConstraints(connectedConstraints())
+                    .build()
+            WorkManager
+                .getInstance(context.applicationContext)
+                .enqueueUniquePeriodicWork(
+                    UNIQUE_PERIODIC_NAME,
+                    ExistingPeriodicWorkPolicy.KEEP,
+                    request,
+                )
+        }
+
+        fun enqueueOneTime(context: Context) {
+            val request =
+                OneTimeWorkRequestBuilder<HeartbeatCheckInWorker>()
+                    .setConstraints(connectedConstraints())
+                    .build()
+            WorkManager
+                .getInstance(context.applicationContext)
+                .enqueueUniqueWork(UNIQUE_ONE_TIME_NAME, ExistingWorkPolicy.KEEP, request)
+        }
+    }
+}

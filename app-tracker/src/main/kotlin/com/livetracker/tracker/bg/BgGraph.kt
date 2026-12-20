@@ -14,18 +14,25 @@ import com.livetracker.core.datalocal.crypto.TinkAeadProvider
 import com.livetracker.core.datalocal.datastore.EncryptedSessionStore
 import com.livetracker.core.datalocal.db.TraceDatabase
 import com.livetracker.core.datalocal.db.TraceDatabaseFactory
+import com.livetracker.core.datalocal.repository.RoomLocationOutboxRepository
 import com.livetracker.core.datasupabase.SupabaseClientFactory
 import com.livetracker.core.datasupabase.SupabaseConfig
 import com.livetracker.core.datasupabase.auth.AuthSessionManager
 import com.livetracker.core.datasupabase.repository.SupabaseDeviceRepository
 import com.livetracker.core.datasupabase.repository.SupabaseEnrollmentRepository
+import com.livetracker.core.datasupabase.repository.SupabaseHealthSnapshotRepository
 import com.livetracker.core.domain.model.EnrollmentStatus
+import com.livetracker.core.domain.model.TrackerPowerState
 import com.livetracker.core.domain.repository.RefreshOutcome
 import com.livetracker.core.domain.statemachine.TrackerStateMachine
 import com.livetracker.tracker.BuildConfig
+import com.livetracker.tracker.bg.forensics.ExitReasonCollector
+import com.livetracker.tracker.bg.oem.OemPostureDetector
+import com.livetracker.tracker.bg.telemetry.HeartbeatScheduler
 import io.github.jan.supabase.SupabaseClient
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
 
 sealed interface EnrollmentBootstrapOutcome {
     data class Enrolled(
@@ -81,6 +88,20 @@ class BgGraph(
         TrackerStateMachine(
             clock = clock,
             onLog = { message -> Log.i(TAG_STATE, message) },
+            onStateApplied = { snapshot -> syncHeartbeatLoop(snapshot.powerState) },
+        )
+    }
+
+    private val outboxRepository: RoomLocationOutboxRepository by lazy {
+        RoomLocationOutboxRepository(database.locationOutboxDao())
+    }
+
+    private fun syncHeartbeatLoop(state: TrackerPowerState) {
+        heartbeatScheduler.onPowerStateChanged(
+            state = state,
+            deviceIdProvider = ::persistedEnrolledDeviceId,
+            healthRepoProvider = { healthSnapshotRepository },
+            outboxRepoProvider = { outboxRepository },
         )
     }
 
@@ -116,6 +137,30 @@ class BgGraph(
     val deviceRepository: SupabaseDeviceRepository? by lazy {
         val client = supabaseClient ?: return@lazy null
         SupabaseDeviceRepository(client)
+    }
+
+    val healthSnapshotRepository: SupabaseHealthSnapshotRepository? by lazy {
+        val client = supabaseClient ?: return@lazy null
+        SupabaseHealthSnapshotRepository(client = client, json = Json { ignoreUnknownKeys = true })
+    }
+
+    val oemPostureDetector: OemPostureDetector by lazy {
+        OemPostureDetector()
+    }
+
+    val exitReasonCollector: ExitReasonCollector by lazy {
+        ExitReasonCollector(appContext)
+    }
+
+    val heartbeatScheduler: HeartbeatScheduler by lazy {
+        HeartbeatScheduler(
+            context = appContext,
+            permissionChecker = permissionChecker,
+            stateMachine = stateMachine,
+            oemPostureDetector = oemPostureDetector,
+            exitReasonCollector = exitReasonCollector,
+            dispatchers = dispatchers,
+        )
     }
 
     fun persistedEnrolledDeviceId(): String? = enrollmentMetaPrefs.getString(KEY_ENROLLED_DEVICE_ID, null)

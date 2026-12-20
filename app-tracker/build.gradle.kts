@@ -25,6 +25,13 @@ android {
         buildConfig = true
     }
 
+    lint {
+        // Binding decision (final-plan.md): headless tracker posts ZERO notifications and
+        // strips POST_NOTIFICATIONS. FCM messages to trackers are strictly data-only, so
+        // com.google.firebase.messaging.DisplayNotification is never invoked.
+        disable += "NotificationPermission"
+    }
+
     defaultConfig {
         applicationId = "com.livetracker.tracker"
         versionCode = 1
@@ -47,4 +54,5 @@ dependencies {
     implementation(libs.tink.android)
     implementation(libs.play.services.location)
     implementation(libs.work.runtime.ktx)
+    implementation(libs.firebase.messaging)
 }
