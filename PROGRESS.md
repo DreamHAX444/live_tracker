@@ -1,5 +1,71 @@
 # PROGRESS.md — running log (newest at top)
 
+## 2026-12-20 — Phase 2b Migrations 2–8 + Edge Functions deployed (NOT committed yet)
+
+- Updated frozen docs (`docs/database-schema.md`, `docs/api-contracts.md`,
+  `docs/phase-2-backend-plan.md`) to match `docs/gemini-phase2-verification.md`
+  §1–§8 (18 tables, enrollment design, RPC contracts, B4 correction note:
+  tracker FCM is DATA-ONLY; `features.json` untouched).
+- Pre-checks verified live on `trace` (`zuwvofltmhrbakpvovgv`, `ap-southeast-1`,
+  Postgres `17.12.0.010`):
+  - `supabase_vault` `0.3.2`: create/read/delete verified.
+  - `postgres` role: `has_table_privilege(..., 'auth.users', 'DELETE') = true`.
+  - `extensions.run_maintenance_proc()`: executed cleanly; 15 child partitions
+    created on `public.location_points`.
+- Pushed forward-only migrations (Migration 1 `dd54f8f` untouched):
+  - `202612200002_core_identity_devices_enrollment.sql` (profiles, devices w/
+    separate `state_seq`/`command_seq`, `user_device_permissions`,
+    `controller_installations`, `enrollment_windows`, `enrollment_requests`,
+    3 `private.*` helpers, 6 enrollment RPCs).
+  - `202612200003_leases_commands_push.sql` (`viewer_leases` FKs/CHECKs/indexes,
+    `acquire_or_renew_lease`, `release_lease`, `device_commands` +
+    `issue_device_command`, `device_push_tokens` + token/posture RPCs,
+    `device_health_snapshots` w/ `forensics jsonb`).
+  - `202612200004_location_geofences_media_updates.sql` (`location_points`
+    partitioned, `sync_location_batch`, `geofences`, `geofence_device_state`,
+    `geofence_events`, `media_sessions`, `app_releases`, `device_update_status`,
+    `controller_installations.target_release_id`, `ephemeral-transfers` bucket
+    `45_000_000` B, `service_role`-only `get_ephemeral_bucket_bytes()`).
+  - `202612200005_rls_policies_indexes.sql` (least-privilege grants, one RLS
+    policy per op, `devices.last_*` trigger, owner-only RPCs; **33/33** public
+    tables with `relrowsecurity = true`).
+  - `202612200006_pg_cron_webhooks.sql` (3 active `pg_cron` jobs: 30s silent
+    reaper, daily prune, daily partition maintenance; Vault-authenticated `pg_net`
+    triggers on `device_commands` & `geofence_events` INSERT).
+  - `202612200007_fix_geofence_events_tracker_select.sql` (fix caught by
+    `rls_smoke.sql`: tracker `SELECT` own `geofence_events` for
+    `INSERT ... ON CONFLICT DO NOTHING`).
+  - `202612200008_verifier_hardening_fixes.sql` (fixes from fresh read-only
+    verifier: `sync_location_batch` JSON `null`/`Infinity` guards, full terminal
+    `device_commands` immutability, `media_sessions` trigger +
+    `renew_media_session`, `user_device_permissions.created_at` lock,
+    enrollment `REJECTED`/revoked guards + lock ordering).
+- Deployed & redeployed Edge Functions on `zuwvofltmhrbakpvovgv`:
+  - `dispatch-fcm` (`--no-verify-jwt`, data-only to trackers, omits
+    `collapse_key` on `geofence_events`, errors-only logging; returns `401` on
+    unauthenticated call).
+  - `create-ephemeral-transfer-url` (JWT on, `45_000_000` B decimal cap,
+    numeric `exp` assertion: `download` `600s` / `upload` Supabase fixed
+    `7200s`; returns `401` on unauthenticated call).
+- Verification:
+  - `supabase/tests/rls_smoke.sql`: **`ALL_RLS_SMOKE_CHECKS_PASSED`** (clean
+    rollback: 0 residual rows).
+  - `verify-phase.sh` Gradle gate: **`GATE GREEN`** (`connectedDebugAndroidTest`
+    SKIPPED — no device/emulator attached).
+  - `cron.job_run_details`: 30s reaper (`jobid = 1`) verified `succeeded`.
+- **PENDING manual Owner actions (never invent values in repo):**
+  1. **First-owner bootstrap (PENDING):** after first Google sign-in, manually
+     promote Owner via SQL Editor (`UPDATE public.profiles SET role = 'owner'
+     WHERE id = '<your-auth-uid>';`).
+  2. Insert `fcm_webhook_secret` into Supabase Vault and configure matching
+     `FCM_WEBHOOK_SECRET`, `FIREBASE_PROJECT_ID`, and
+     `FIREBASE_SERVICE_ACCOUNT_JSON` secrets on `dispatch-fcm`.
+  3. Configure `cron-job.org` 6h ping on
+     `GET /rest/v1/keep_alive?select=id&limit=1` (`sb_publishable_` key only).
+  4. Deferred to C6: Storage API cleanup Edge Function deleting
+     `ephemeral-transfers` objects older than 1 hour.
+- Not committed (user commits manually). Phase 3 NOT started.
+
 ## 2026-12-20 — Phase 2a Migration 1 applied & verified (NOT committed yet)
 
 - Linked repo to NEW Supabase Free project `trace`:

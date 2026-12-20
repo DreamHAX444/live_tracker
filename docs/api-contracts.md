@@ -1,88 +1,98 @@
 # API Contracts — Trace
 
-**Status:** Phase 2 contract sync (audit facts only — **zero invented fields**).
-Authoritative source: [audit-part2-schema-source.md](file:///c:/Users/ZNS/Music/Live_Tracker/docs/audit-part2-schema-source.md) (Gemini audit PDF Part 2).
-Where the audit is silent, shapes are marked **OPEN QUESTION** — never guessed.
+**Status:** Phase 2b frozen contracts (aligned with [gemini-phase2-verification.md](file:///c:/Users/ZNS/Music/Live_Tracker/docs/gemini-phase2-verification.md) §2–§8).
+Authoritative base: [audit-part2-schema-source.md](file:///c:/Users/ZNS/Music/Live_Tracker/docs/audit-part2-schema-source.md).
 
 ## 1. Conventions
 
-- Auth: Supabase Auth. Controller = Google sign-in (Credential Manager). Tracker = Anonymous Auth (`signInAnonymously`, auto-refreshed in `:bg`).
-- Client ships `sb_publishable_` key only. `sb_secret_` / `service_role` never leaves the server.
-- Errors use the typed error taxonomy (`docs/technical-design.md` §6).
+- Auth: Controller = Google Sign-In (Credential Manager). Tracker = Anonymous Auth (`signInAnonymously`, auto-refreshed in `:bg`).
+- Client ships `sb_publishable_` key only. `sb_secret_` / `service_role` / `FCM_WEBHOOK_SECRET` never leave the server.
+- Error rule (protects 1 GB/month Logs Ingest cap): `SECURITY DEFINER` RPCs `RAISE EXCEPTION` for hard auth violations (`401`/`403`) and return `{ "ok": false, "error_code": "..." }` JSONB for expected domain/capacity conflicts.
 
-## 2. Realtime — Private Broadcast
+## 2. Realtime — Private Broadcast (Phase 3+)
 
-- **Channel:** `fleet:live:<device_id>`, `persist=false`, RLS-gated.
-- **Payload shape:** **OPEN QUESTION** (not enumerated in audit Part 2).
-- **Disconnect/reconnect:** reconnect re-subscribes; missed ticks are not replayed (outbox sync covers gaps); controller shows "Syncing…" until first live frame resolves.
+- **Channel:** `fleet:live:<device_id>`, `persist=false` on `realtime.messages`, RLS-gated.
+- Zero `postgres_changes` subscriptions on `location_points`.
+- Missed ticks are not replayed; outbox sync covers gaps. Controller shows "Syncing…" until first live frame resolves.
 
-## 3. Outbox Sync RPC
+## 3. Enrollment RPCs (`SECURITY DEFINER`, anonymous tracker + owner)
 
-- **Purpose:** tracker uploads queued location/event rows in 50-row batches.
-- **Conflict target (authoritative):** `ON CONFLICT (device_id, recorded_at, seq) DO NOTHING` on `location_points`.
-- **Function name / request / response shapes:** **OPEN QUESTION**.
+| RPC | Caller | Parameters | Notes |
+|---|---|---|---|
+| `open_enrollment_window` | Owner | `(p_duration_seconds int = 600, p_max_devices smallint = 1)` | Duration `60..600s` (max 10 min), `max_devices 1..10`; closes prior open window. |
+| `close_enrollment_window` | Owner | `(p_window_id uuid)` | Closes window & marks remaining `PENDING` requests `EXPIRED`. |
+| `request_device_enrollment` | Anonymous tracker | `(p_pubkey_sha256 text, p_manufacturer text, p_model text, p_os_version text, p_app_version_code int)` | Verifies `auth.users.is_anonymous IS TRUE`; max 10 pending per window; idempotent on `auth_user_id`; returns `short_code = upper(left(p_pubkey_sha256, 8))`. |
+| `get_my_enrollment_status` | Anonymous tracker | `()` | Returns only caller's row (`NOT_REQUESTED\|PENDING\|APPROVED\|REJECTED\|EXPIRED`, `device_id`, `short_code`). |
+| `approve_enrollment_request` | Owner | `(p_request_id uuid, p_label text, p_rebind_device_id uuid = null)` | One-time approve; creates or rebinds `devices` row; closes window when `approved_count >= max_devices`. |
+| `reject_enrollment_request` | Owner | `(p_request_id uuid)` | Marks `REJECTED`. |
 
-## 4. FCM Wake (HTTP v1 only)
+## 4. Viewer Lease RPCs (`viewer_leases`)
 
-- Legacy FCM is dead; Device Groups / InstanceId dead Sep 29, 2027.
-- **Collapse keys (4 exact names only):** `"wake"`, `"media"`, `"probe"`, `"cmd"`.
-- **Data payload limits:** `4096` bytes (`2048` bytes for topics).
-- **TTLs:** `60s` for wakes/probes; `30s` for media offers.
-- **Token table:** `device_push_tokens`.
-  - Stale after `30` days.
-  - Expire after `270` days inactivity.
-  - Purge `UNREGISTERED` (HTTP `404`) immediately on send failure.
-- Visible notification on every wake; log priority downgrades (`priority` vs `originalPriority`); monthly token refresh; 15 min WorkManager fallback.
-- **Exact JSON key/value body inside the data payload:** **OPEN QUESTION**.
+- **`acquire_or_renew_lease(p_controller_id uuid, p_device_id uuid, p_lease_type text = 'live') -> jsonb`**
+  - `lease_type`: `'live' | 'media_video' | 'media_audio'`.
+  - TTL: `'live'` = `60s` (renew `20s`); `'media_video' | 'media_audio'` = `15s` (renew `5s`).
+  - Caps: max `2` concurrent video / `4` concurrent audio (`FOR UPDATE` on `devices`).
+  - Returns `{ ok, controller_id, device_id, lease_type, seq, acquired_at, last_seen_at, lease_expires_at, server_now, renew_after_seconds, device_awake, woke_device, device_state_seq, active_lease_count }`.
+  - Domain errors: `INVALID_LEASE_TYPE`, `DEVICE_NOT_FOUND_OR_REVOKED`, `MEDIA_VIDEO_LIMIT_REACHED`, `MEDIA_AUDIO_LIMIT_REACHED`. Auth raises: `UNAUTHENTICATED`, `CONTROLLER_NOT_FOUND_OR_REVOKED`, `FORBIDDEN_PERMISSION`.
+- **`release_lease(p_controller_id uuid, p_device_id uuid, p_lease_type text = 'live', p_expected_seq bigint = null) -> jsonb`**
+  - `p_expected_seq` prevents stale 10s-debounced `onStop` release from closing a newer lease.
+  - Idempotent; returns `{ ok, released, reason, device_id, lease_type, closed_at, device_still_awake, active_lease_count, device_state_seq, server_now }`.
+  - `reason`: `'RELEASED' | 'ALREADY_CLOSED_OR_REAPED' | 'SUPERSEDED_BY_NEWER_SEQ'`.
 
-## 5. Viewer Leases (C3 / D1)
+## 5. Outbox Sync RPC (`sync_location_batch`)
 
-- **Table:** `viewer_leases(controller_id uuid, device_id uuid, user_id uuid, lease_type text, seq bigint, acquired_at timestamptz, last_seen_at timestamptz, lease_expires_at timestamptz, closed_at timestamptz, PRIMARY KEY (controller_id, device_id, lease_type))`.
-- **RPCs (`SECURITY DEFINER`, server `now()` only):**
-  - `acquire_or_renew_lease` — exact params & return shape: **OPEN QUESTION**.
-  - `release_lease` — exact params & return shape: **OPEN QUESTION**.
-- **Timing:** TTL `60s`, renew every `20s`, `onStop` `10s` debounced release, `pg_cron` `30s` reaper.
-- **Awake predicate:** `EXISTS (SELECT 1 FROM viewer_leases WHERE device_id = d.id AND closed_at IS NULL AND lease_expires_at > now())`.
+- **`sync_location_batch(p_points jsonb) -> jsonb`** (enrolled non-revoked tracker only)
+  - Derives `device_id` strictly from `private.current_tracker_device_id()`.
+  - `p_points`: JSON array of `1..50` objects `{ recorded_at, seq, lat, lng, accuracy_m?, bearing_deg?, speed_mps?, altitude_m?, provider?, battery_pct? }`.
+  - Validates `recorded_at` in `[now() - '30 days', now() + '10 minutes']`, finite coords/numerics; rejects bad rows per item without aborting batch.
+  - Insert uses `ON CONFLICT (device_id, recorded_at, seq) DO NOTHING` with server-stamped `received_at = now()`.
+  - Returns `{ ok, accepted_count, deduped_count, rejected[], server_now, device_awake, pending_command_count, latest_state_seq }`.
+  - Rejected reasons: `MISSING_FIELD`, `CLOCK_SKEW_OUT_OF_WINDOW`, `OUT_OF_BOUNDS_COORDS`, `INVALID_NUMERIC`.
 
-## 6. Device Commands (`device_commands`)
+## 6. Device Commands, Push Tokens, Media & Posture RPCs
 
-- **States:** `PENDING`, `ACKED`, `EXECUTING`, `COMPLETED`, `FAILED`, `EXPIRED`.
-- **Ordering/fencing:** monotonic `state_seq`; tracker ignores `state_seq <= last_applied`.
-- **Exact insert/update RPC or REST payload:** **OPEN QUESTION**.
+- **`issue_device_command(p_device_id uuid, p_command_type text, p_payload jsonb = '{}') -> jsonb`**
+  - Frozen `command_type` allowlist & gating (§8 #8):
+    - `wake`, `sleep`, `location_on` → `is_owner()` OR `can_commands`
+    - `probe`, `update`, `delete_file` → `is_owner()` ONLY
+    - `media_start`, `media_stop`, `snapshot` → `is_owner()` OR `can_media_video` OR `can_media_audio`
+  - Bumps `devices.command_seq` (never `devices.state_seq`). Enforces `octet_length(payload::text) <= 3072`.
+  - Collapse key & TTL: `media_start|media_stop` → `'media'` (`30s`); `probe` → `'probe'` (`60s`); `wake` → `'wake'` (`60s`); `sleep|snapshot|update|location_on|delete_file` → `'cmd'` (`60s`).
+- **`register_device_push_token(p_fcm_token text) -> jsonb`** (enrolled tracker only)
+- **`register_controller_push_token(p_controller_id uuid, p_fcm_token text) -> jsonb`** (owning non-revoked controller only)
+- **`update_device_posture(p_manufacturer text, p_model text, p_os_version text, p_app_version_code int) -> jsonb`** (enrolled tracker only)
+- **`start_media_session(p_device_id uuid, p_controller_id uuid, p_session_type text) -> jsonb`** (enforces `2` video / `4` audio cap + `15s` lease)
+- **`renew_media_session(p_session_id uuid) -> jsonb`** (extends `15s` media lease, `renew_after_seconds: 5`)
+- **`end_media_session(p_session_id uuid, p_end_reason text = 'explicit_close') -> jsonb`**
 
-## 7. Update System (B15 / C8)
+## 7. FCM Wake (HTTP v1 only — **DATA-ONLY on trackers**)
 
-- **Tables:** `app_releases`, `device_update_status`.
-- APKs hosted on GitHub Releases (≤2 GB/asset); SHA-256 + signing-cert verify; 3-tier install (silent self-update Android 12–17 / `STATUS_PENDING_USER_ACTION` fallback / rooted `pm install -r`).
-- **Exact manifest fields and status payload shapes:** **OPEN QUESTION**.
+> **B4 correction note (2026-12-20, §8 #1):** Binding decision is **zero notifications on the tracker** (`POST_NOTIFICATIONS` revoked, FGS `IMPORTANCE_MIN`). `features.json` B4's text ("Visible notification on every wake") is **STALE** and intentionally not edited here; `dispatch-fcm` sends **data-only** messages to trackers.
 
-## 8. File Transfer (C6)
+- 4 tracker collapse keys only: `"wake"`, `"media"`, `"probe"`, `"cmd"`.
+- TTL: `"30s"` for `"media"`; `"60s"` for `"wake"`, `"probe"`, `"cmd"` (capped to `expires_at - now()`).
+- **`geofence_events` alerts to controllers OMIT `collapse_key`** (distinct crossings must never collapse).
+- Data map values all strings; UTF-8 JSON `<= 4096` bytes (`2048` topics).
+- Token lifecycle: stale after 30d, expire after 270d inactivity; on HTTP `404` `UNREGISTERED`, soft-deactivate (`is_active = false, purged_at = now(), purged_reason = 'UNREGISTERED_404'`), hard-delete after 30d.
 
-- **3-tier transport:** (1) LAN HTTP Range, (2) WebRTC DataChannel + free STUN, (3) ≤45 MB ephemeral Supabase Storage (`exp` claim) / >45 MB owner's Google Drive (`In Production`, `drive.file`).
-- **Ephemeral URL:** issued via `create-ephemeral-transfer-url` Edge Function (§10).
-- **Drive relay (locked design #4):** Controller opens resumable upload session, passes only Location URI to Tracker (PUT needs no Bearer); Controller→Tracker via client-side AES-256-GCM + temp anyone-reader link + key over Supabase.
+## 8. Edge Functions
 
-## 9. WebRTC Media (C4 / C5 / B13 / D2)
+### `dispatch-fcm` (`--no-verify-jwt`)
+- Trigger: Database Webhooks (`pg_net`) on `public.device_commands` INSERT and `public.geofence_events` INSERT.
+- Auth: `X-Webhook-Secret` header matched in constant time against `FCM_WEBHOOK_SECRET` (stored in Vault for `pg_net`).
+- Request: Supabase standard webhook JSON `{ type: "INSERT", schema: "public", table: "device_commands" | "geofence_events", record, old_record: null }`.
+- Response: `{ ok, table, record_id, sent_count, purged_count, failed_count, skipped, skip_reason?, error_code? }`.
+- Errors: `400 INVALID_PAYLOAD`, `401 UNAUTHORIZED`, `422 PAYLOAD_TOO_LARGE`, `500 FCM_CONFIG_MISSING`, `502 FCM_UPSTREAM_ERROR`.
+- Logging: errors only; zero PII / tokens.
 
-- **Table:** `media_sessions`.
-- STUN-only (free). Max 2 concurrent video viewers at 480p / 4 audio-only. Encrypted periodic JPEG snapshot fallback on double-symmetric CGNAT.
-- Teardown order: capturer → audio → tracks → PeerConnection → EglBase → AudioManager → stopForeground.
-- **Signalling channel, ICE payload shapes, snapshot encryption envelope:** **OPEN QUESTION**.
+### `create-ephemeral-transfer-url` (JWT verification ON)
+- Auth: caller JWT (`auth.getUser()`) + non-revoked controller/tracker + `can_files` (`is_owner()`, `has_device_perm(device_id, 'can_files')`, or tracker matching `device_id`).
+- Bucket: private `ephemeral-transfers`, max **`45_000_000` bytes** (decimal, below Free 50 MB cap).
+- Request: `{ device_id, transfer_id, filename, mode: "upload" | "download", content_length_bytes }`; `filename` matches `^[A-Za-z0-9._-]{1,128}$`.
+- Verifies actual `storage.objects` size on `download`, bucket quota guard (800 MB of 1 GB Free quota) on `upload`, and **asserts numeric `exp` claim** (`download`: `600s`, `exp <= now + 605`; `upload`: Supabase `createSignedUploadUrl` fixed `7200s` TTL, `exp <= now + 7205`).
+- Response: `{ ok: true, mode, bucket: "ephemeral-transfers", object_path, signed_url, exp, expires_at, expires_in_seconds: 600 | 7200, max_bytes: 45000000 }`.
+- Errors: `400 INVALID_REQUEST|INVALID_OBJECT_PATH`, `401 UNAUTHORIZED`, `403 FORBIDDEN_NO_FILES_PERMISSION|REVOKED_IDENTITY`, `404 OBJECT_NOT_FOUND`, `413 FILE_TOO_LARGE_USE_DRIVE`, `429 STORAGE_QUOTA_GUARD`, `500 SIGNING_FAILED`.
 
-## 10. Edge Functions (D4, ~900 invocations/month)
+## 9. Keep-Alive
 
-| Function | Auth / Flags | Trigger | Contract | Errors / Failure mode |
-|---|---|---|---|---|
-| `dispatch-fcm` | `--no-verify-jwt` (`pg_net` does not forward user JWTs); shared webhook secret header | Database Webhooks on `device_commands` INSERT and `geofence_events` INSERT | Sends FCM HTTP v1 message with collapse key in `{"wake","media","probe","cmd"}`, TTL `60s` (wakes/probes) or `30s` (media offers), data ≤4096 B. Purges `device_push_tokens` row immediately on HTTP `404` `UNREGISTERED`. | Invalid/missing webhook secret → `401`. Exact request/response JSON: **OPEN QUESTION**. |
-| `create-ephemeral-transfer-url` | Caller JWT required + `can_files` RLS check | Controller/tracker HTTP request | Validates caller JWT and `can_files` permission via RLS; signs a **10-min** Storage URL for objects **≤45 MB** with mandatory numeric `exp` claim. | Unauthorized / missing `can_files` → `401`/`403`. Size >45 MB → typed error (`413` / **OPEN QUESTION**). Exact request/response JSON: **OPEN QUESTION**. |
-
-## 11. Keep-Alive
-
-- **Endpoint:** `GET /rest/v1/keep_alive?select=id&limit=1`
-- **Schedule:** every `6h` (external cron).
-- **Auth:** `sb_publishable_` key ONLY (never `sb_secret_` / `service_role`).
-- **Expected result:** 1-row read-only response containing `id`.
-
-## 12. Versioning & Backward Compatibility
-
-- Contracts are frozen before feature code. Any contract change requires an ADR + approval. Old tracker versions remain compatible until an `app_releases` entry supersedes them.
+- `GET /rest/v1/keep_alive?select=id&limit=1` every `6h` via `cron-job.org` using `sb_publishable_` key ONLY.
