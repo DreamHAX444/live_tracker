@@ -322,6 +322,108 @@ begin
   if not v_blocked then raise exception 'FAIL: revoked tracker could call register_device_push_token'; end if;
 end $$;
 
+-- CHECK 7 (verifier finding #4): media_sessions trigger auto-stamp, terminal lock, and renew_media_session
+select set_config('request.jwt.claims', '{"sub":"10000000-0000-0000-0000-000000000001","is_anonymous":false,"role":"authenticated"}', true);
+do $$
+declare
+  v_start jsonb;
+  v_renew jsonb;
+  v_end jsonb;
+  v_session_id uuid;
+  v_ended_at timestamptz;
+  v_terminal_blocked boolean := false;
+begin
+  v_start := public.start_media_session(
+    '30000000-0000-0000-0000-000000000002',
+    '40000000-0000-0000-0000-000000000001',
+    'VIDEO'
+  );
+  if (v_start ->> 'ok')::boolean is not true then
+    raise exception 'FAIL: start_media_session failed: %', v_start;
+  end if;
+  v_session_id := (v_start ->> 'session_id')::uuid;
+
+  v_renew := public.renew_media_session(v_session_id);
+  if (v_renew ->> 'ok')::boolean is not true
+     or (v_renew ->> 'renew_after_seconds')::int <> 5 then
+    raise exception 'FAIL: renew_media_session failed: %', v_renew;
+  end if;
+
+  v_end := public.end_media_session(v_session_id, 'smoke_close');
+  if (v_end ->> 'ok')::boolean is not true then
+    raise exception 'FAIL: end_media_session failed: %', v_end;
+  end if;
+
+  select ended_at into v_ended_at from public.media_sessions where id = v_session_id;
+  if v_ended_at is null then
+    raise exception 'FAIL: media_sessions trigger did not auto-stamp ended_at';
+  end if;
+
+  begin
+    update public.media_sessions set end_reason = 'mutated' where id = v_session_id;
+  exception when data_exception then
+    v_terminal_blocked := true;
+  end;
+  if not v_terminal_blocked then
+    raise exception 'FAIL: terminal media_sessions row was mutable';
+  end if;
+end $$;
+
+-- CHECK 8 (verifier finding #9): enrollment REJECTED re-request blocked in same window
+--                                + revoked device re-enrollment returns DEVICE_REVOKED
+reset role;
+insert into auth.users (id, aud, role, email, is_anonymous, raw_app_meta_data, raw_user_meta_data, created_at, updated_at)
+values ('20000000-0000-0000-0000-000000000003', 'authenticated', 'authenticated', null, true, '{}', '{}', now(), now());
+
+set local role authenticated;
+do $$
+declare
+  v_win jsonb;
+  v_req jsonb;
+  v_rej jsonb;
+  v_retry jsonb;
+  v_revoked_req jsonb;
+  v_hash text := repeat('a', 64);
+  v_hash2 text := repeat('b', 64);
+begin
+  -- Owner opens enrollment window
+  perform set_config('request.jwt.claims', '{"sub":"10000000-0000-0000-0000-000000000001","is_anonymous":false,"role":"authenticated"}', true);
+  v_win := public.open_enrollment_window(300, 2::smallint);
+  if (v_win ->> 'ok')::boolean is not true then
+    raise exception 'FAIL: open_enrollment_window failed: %', v_win;
+  end if;
+
+  -- Revoked tracker A cannot re-enroll
+  perform set_config('request.jwt.claims', '{"sub":"20000000-0000-0000-0000-000000000001","is_anonymous":true,"role":"authenticated"}', true);
+  v_revoked_req := public.request_device_enrollment(v_hash2, 'Google', 'Pixel', '15', 1);
+  if (v_revoked_req ->> 'ok')::boolean is not false
+     or (v_revoked_req ->> 'error_code') <> 'DEVICE_REVOKED' then
+    raise exception 'FAIL: revoked tracker re-enrollment expected DEVICE_REVOKED, got: %', v_revoked_req;
+  end if;
+
+  -- New anon tracker C requests enrollment
+  perform set_config('request.jwt.claims', '{"sub":"20000000-0000-0000-0000-000000000003","is_anonymous":true,"role":"authenticated"}', true);
+  v_req := public.request_device_enrollment(v_hash, 'Google', 'Pixel', '15', 1);
+  if (v_req ->> 'ok')::boolean is not true then
+    raise exception 'FAIL: tracker C request_device_enrollment failed: %', v_req;
+  end if;
+
+  -- Owner rejects tracker C
+  perform set_config('request.jwt.claims', '{"sub":"10000000-0000-0000-0000-000000000001","is_anonymous":false,"role":"authenticated"}', true);
+  v_rej := public.reject_enrollment_request((v_req ->> 'request_id')::uuid);
+  if (v_rej ->> 'ok')::boolean is not true then
+    raise exception 'FAIL: reject_enrollment_request failed: %', v_rej;
+  end if;
+
+  -- Tracker C retry in the SAME window must be blocked with REQUEST_REJECTED_THIS_WINDOW
+  perform set_config('request.jwt.claims', '{"sub":"20000000-0000-0000-0000-000000000003","is_anonymous":true,"role":"authenticated"}', true);
+  v_retry := public.request_device_enrollment(v_hash, 'Google', 'Pixel', '15', 1);
+  if (v_retry ->> 'ok')::boolean is not false
+     or (v_retry ->> 'error_code') <> 'REQUEST_REJECTED_THIS_WINDOW' then
+    raise exception 'FAIL: rejected tracker C retry expected REQUEST_REJECTED_THIS_WINDOW, got: %', v_retry;
+  end if;
+end $$;
+
 reset role;
 select 'ALL_RLS_SMOKE_CHECKS_PASSED' as result;
 

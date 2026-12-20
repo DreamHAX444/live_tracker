@@ -10,9 +10,9 @@ Where Gemini's verification (§1–§8) corrected proposed tables/columns or res
 |---|---|---|---|
 | 1 | `profiles` | 0002 | `id` FK `auth.users` CASCADE; `role IN ('owner','user')`; `owner_geofence_ack_watermark`; no client `INSERT`; auto-created only when `is_anonymous = false`. |
 | 2 | `devices` | 0002 | `owner_user_id` RESTRICT; `auth_user_id` UNIQUE SET NULL; separate `state_seq` (power) and `command_seq` (commands); `revoked_at`; `enrolled_by`; `last_*` updated by trigger only. |
-| 3 | `user_device_permissions` | 0002 | PK `(user_id, device_id)`; reverse index `(device_id)`; 7 boolean flags; `geofence_ack_watermark`. |
+| 3 | `user_device_permissions` | 0002 + 0008 | PK `(user_id, device_id)`; reverse index `(device_id)`; 7 boolean flags; `geofence_ack_watermark`; `created_at` locked against non-owner updates (`0008`). |
 | 4 | `viewer_leases` | 0001 + 0003 | **Audit-exact 9 columns** + PK `(controller_id, device_id, lease_type)`. Migration 3 adds FKs, CHECKs (`'live'\|'media_video'\|'media_audio'`), partial indexes. |
-| 5 | `device_commands` | 0003 | `UNIQUE (device_id, state_seq)`; `state_seq` from `devices.command_seq`; frozen `command_type` allowlist; payload `<= 3072` B; transition guard trigger; expiry CHECK. |
+| 5 | `device_commands` | 0003 + 0008 | `UNIQUE (device_id, state_seq)`; `state_seq` from `devices.command_seq`; frozen `command_type` allowlist; payload `<= 3072` B; transition guard trigger; expiry CHECK; full terminal immutability (`0008`). |
 | 6 | `location_points` | 0004 | Native range-partitioned daily on `recorded_at` via `extensions.create_parent(..., p_type => 'range', p_premake => 7, p_default_table => false)`; PK `(device_id, recorded_at, seq)`; 30d drop. |
 | 7 | `geofences` | 0004 | `scope_device_id` nullable (`NULL` = fleet-shared); `private.is_valid_geofence_vertices(vertices)` (array, 3..100, finite lat/lng objects). |
 | 8 | `geofence_device_state` | 0004 | PK `(geofence_id, device_id)`; reverse index `(device_id)`; `dwell_started_at`; `last_recorded_at` out-of-order fence; server-stamped `last_evaluated_at`. |
@@ -20,12 +20,12 @@ Where Gemini's verification (§1–§8) corrected proposed tables/columns or res
 | 10 | `device_push_tokens` | 0003 | `fcm_token` UNIQUE (20..4096 chars); `purged_at` + `purged_reason`; soft-deactivate on `UNREGISTERED` 404, hard-delete after 30d; stale 30d / expire 270d. |
 | 11 | `device_health_snapshots` | 0003 | All audit heartbeat fields + nullable `forensics jsonb`; `BEFORE INSERT` forces `received_at = now()`; `AFTER INSERT` syncs `devices.last_*`; indexed `(device_id, received_at DESC)`. |
 | 12 | `controller_installations` | 0002 + 0004 | `fcm_token`, `fcm_token_is_active`, `fcm_token_updated_at` (controller alerts); `target_release_id` FK added in Migration 4; column-level `UPDATE` excludes `revoked_at`, `revoked_by`, `user_id`. |
-| 13 | `media_sessions` | 0004 | `controller_id` FK + 15s `lease_expires_at` / `last_seen_at`; terminal-state CHECK `(status IN ('ENDED','FAILED')) = (ended_at IS NOT NULL)`; active cap indexes. |
+| 13 | `media_sessions` | 0004 + 0008 | `controller_id` FK + 15s `lease_expires_at` / `last_seen_at`; terminal-state CHECK `(status IN ('ENDED','FAILED')) = (ended_at IS NOT NULL)`; active cap indexes; `BEFORE UPDATE` auto-stamp/terminal-lock trigger + `renew_media_session` RPC (`0008`). |
 | 14 | `app_releases` | 0004 | GitHub Releases HTTPS `.apk` URL pin; lowercase hex SHA-256 regex on `sha256` & `signing_cert_sha256`; `file_size_bytes <= 2 GiB`. |
 | 15 | `device_update_status` | 0004 | Tracker-only (`app_id = 'tracker'`); trigger verifies `target_release_id` points to a tracker release. |
 | 16 | `keep_alive` | 0001 | 1 column `id smallint PK CHECK (id = 1)`, seeded with `1`, `SELECT (id)` for `anon`/`authenticated`. |
-| 17 | `enrollment_windows` | 0002 | Single open window (`idx_ew_single_open`); duration 60..600s (`<= 10 minutes`); `max_devices` 1..10. |
-| 18 | `enrollment_requests` | 0002 | Pending queue (max 10 per window); `pubkey_sha256` (Android Keystore ECDSA); one-time Owner approve / optional `p_rebind_device_id`. |
+| 17 | `enrollment_windows` | 0002 + 0008 | Single open window (`idx_ew_single_open`); duration 60..600s (`<= 10 minutes`); `max_devices` 1..10; consistent `enrollment_windows -> enrollment_requests` lock ordering (`0008`). |
+| 18 | `enrollment_requests` | 0002 + 0008 | Pending queue (max 10 per window); `pubkey_sha256` (Android Keystore ECDSA); one-time Owner approve / optional `p_rebind_device_id`; `REJECTED`/revoked guards + consistent lock ordering (`0008`). |
 
 ## 2. `viewer_leases` Awake Predicate (authoritative)
 

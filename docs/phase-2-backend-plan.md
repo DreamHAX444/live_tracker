@@ -1,6 +1,6 @@
 # Phase 2 — Backend Plan (Supabase Postgres, RLS, pg_cron, Edge Functions)
 
-**Status:** Phase 2b complete (Migrations 1–8 + Edge Functions deployed; awaiting user commit).
+**Status:** Phase 2b complete (Migrations 1–8 + Edge Functions deployed; committed as `8ef4ea1`).
 **Authoritative sources:**
 1. [gemini-phase2-verification.md](file:///c:/Users/ZNS/Music/Live_Tracker/docs/gemini-phase2-verification.md) §1–§8 (wins wherever it corrects earlier proposals)
 2. [audit-part2-schema-source.md](file:///c:/Users/ZNS/Music/Live_Tracker/docs/audit-part2-schema-source.md) (Gemini audit PDF Part 2)
@@ -40,7 +40,7 @@ Stand up the complete free-tier Supabase backend for Trace on project `trace` (`
 - `controller_installations`: SELECT `is_owner()` OR own; INSERT own (`revoked_at IS NULL`); UPDATE own `(device_model, os_version, app_version_code, last_seen_at)` ONLY (excludes `revoked_at`, `revoked_by`, `user_id`, `fcm_*` via RPC) OR `is_owner()`; DELETE `is_owner()`.
 - `media_sessions`: SELECT `is_owner()` OR own (`started_by = (select auth.uid())`) OR own active tracker; INSERT via `start_media_session` RPC; UPDATE via `end_media_session` RPC or own tracker / `is_owner()`; DELETE `is_owner()`.
 - `app_releases`: SELECT restricted to `is_owner()` OR profiled user OR enrolled active tracker; INSERT/UPDATE/DELETE `is_owner()`.
-- `device_update_status`: SELECT `is_owner()` OR own tracker; INSERT own tracker or `is_owner()`; UPDATE column-split (tracker: `installed_version_code, status, error_detail, updated_at`; owner: full incl. `target_release_id`); DELETE `is_owner()`.
+- `device_update_status`: SELECT `is_owner()` OR own tracker; INSERT own tracker or `is_owner()`; UPDATE column-split (tracker: `installed_version_code, status, error_detail`; owner: full incl. `target_release_id`); DELETE `is_owner()`.
 - `keep_alive`: unchanged from Migration 1 (`SELECT (id)` for `anon, authenticated`).
 - `enrollment_windows` / `enrollment_requests`: SELECT `is_owner()` only; NO direct client writes (RPCs only).
 

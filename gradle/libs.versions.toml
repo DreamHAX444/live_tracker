@@ -17,6 +17,7 @@ tink = "1.24.0"
 # Locked decision (Gemini): MapLibre OpenGL variant fixed at 13.8.0 — do NOT bump without ADR.
 maplibre = "13.8.0"
 junit = "4.13.2"
+coroutines = "1.10.2"
 # dev.detekt 2.0.0-alpha.8 is the release targeting Kotlin 2.5.0 (legacy 1.23.8 does not support Kotlin 2.5.0).
 detekt = "2.0.0-alpha.8"
 ktlint-gradle = "15.0.1"
@@ -42,6 +43,7 @@ ktor-client-okhttp = { module = "io.ktor:ktor-client-okhttp", version.ref = "kto
 tink-android = { module = "com.google.crypto.tink:tink-android", version.ref = "tink" }
 maplibre-android-opengl = { module = "org.maplibre.gl:android-sdk-opengl", version.ref = "maplibre" }
 junit = { module = "junit:junit", version.ref = "junit" }
+kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
 konsist = { module = "com.lemonappdev:konsist", version.ref = "konsist" }
 
 [plugins]

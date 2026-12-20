@@ -1,6 +1,24 @@
 # PROGRESS.md — running log (newest at top)
 
-## 2026-12-20 — Phase 2b Migrations 2–8 + Edge Functions deployed (NOT committed yet)
+## 2026-12-20 — Phase 3a (cleanup) + 3b (`:core:common` + `:core:domain`) complete (NOT committed yet)
+
+- **3a Cleanup:**
+  - Updated [docs/database-schema.md](file:///c:/Users/ZNS/Music/Live_Tracker/docs/database-schema.md) to mark `+ 0008` on `user_device_permissions`, `device_commands`, `media_sessions`, `enrollment_windows`, and `enrollment_requests`.
+  - Updated [docs/phase-2-backend-plan.md](file:///c:/Users/ZNS/Music/Live_Tracker/docs/phase-2-backend-plan.md) L3 (committed as `8ef4ea1`) and L43 (removed `updated_at` from `device_update_status` tracker grant note).
+  - Updated [docs/phase-3-shared-core-plan.md](file:///c:/Users/ZNS/Music/Live_Tracker/docs/phase-3-shared-core-plan.md): applied all §4 decisions, noted `TrailPointCacheEntity`/`TrailCacheDao` deferred from `3d` to `C11` (Phase 5), and **dropped Spotless** in favor of `ktlint-gradle` (`15.0.1`) only (deviation from `constitution.md` §5; `ktlint-gradle` serves the formatter role).
+  - Extended `supabase/tests/rls_smoke.sql` with CHECK 7 (verifier finding #4: `media_sessions` trigger auto-stamp + terminal lock + `renew_media_session`) and CHECK 8 (verifier finding #9: enrollment `REJECTED` re-request blocked with `REQUEST_REJECTED_THIS_WINDOW` + revoked device re-enrollment returns `DEVICE_REVOKED`). Re-ran against `zuwvofltmhrbakpvovgv`: **`ALL_RLS_SMOKE_CHECKS_PASSED`**, 0 residual rows.
+  - **Stale `features.json` text notes (do NOT edit `"passes"`):**
+    - **`B4`:** `"Visible notification on every wake"` is **superseded** — binding decision (§8 #1) is tracker FCM **DATA-ONLY**, zero notifications on tracker.
+    - **`D3`:** `"6 h GitHub Actions keep-alive ping"` is **superseded** — keep-alive uses **`cron-job.org`** 6h ping on `GET /rest/v1/keep_alive?select=id&limit=1` (`sb_publishable_` key only).
+- **3b Pure Kotlin JVM modules (`:core:common` + `:core:domain`):**
+  - Added `kotlinx-coroutines-core` (`1.10.2`) to `gradle/libs.versions.toml` and wired `:core:common` / `:core:domain` unit test deps (`junit`).
+  - Created `:core:common`: `AppResult`, `AppError`, `Clock`, `DispatcherProvider`, `BuildInfo` + `AppResultTest`.
+  - Created `:core:domain`: 12 model files (`DeviceState`, `Device`, `UserProfile`, `ViewerLease`, `LocationPoint`, `DeviceCommand`, `Enrollment`, `MediaSession`, `HealthSnapshot`, `Geofence`, `AppRelease`, `CameraCache`), 12 repository interfaces, 3 validators/policies (`GeofenceValidator`, `LocationPointValidator`, `WakeCeilingPolicy`), and 4 unit test suites.
+  - **Correction check (`MediaSession.kt`):** Verified live Migration 4 (`202612200004_location_geofences_media_updates.sql:332,369`) AND `gemini-phase2-verification.md` §1.13 — `SNAPSHOT` **is** in the frozen `session_type CHECK ('VIDEO','AUDIO','SNAPSHOT')`, so `MediaSessionType` keeps `VIDEO, AUDIO, SNAPSHOT`.
+  - **Verification:** `:core:common:test :core:domain:test` passed (`BUILD SUCCESSFUL in 19s`); `./scripts/verify-phase.sh` → **`verify-phase.sh: GATE GREEN`** (`connectedDebugAndroidTest` SKIPPED — no device/emulator attached).
+- **Remaining in Phase 3:** `3c` (`:core:data-supabase`), `3d` (`:core:data-local`), `3e` (`:core:design-system`), `3f` (Konsist only). Not committed; `3c` NOT started.
+
+## 2026-12-20 — Phase 2b Migrations 2–8 + Edge Functions deployed (committed as `8ef4ea1`)
 
 - Updated frozen docs (`docs/database-schema.md`, `docs/api-contracts.md`,
   `docs/phase-2-backend-plan.md`) to match `docs/gemini-phase2-verification.md`
@@ -64,9 +82,9 @@
      `GET /rest/v1/keep_alive?select=id&limit=1` (`sb_publishable_` key only).
   4. Deferred to C6: Storage API cleanup Edge Function deleting
      `ephemeral-transfers` objects older than 1 hour.
-- Not committed (user commits manually). Phase 3 NOT started.
+- Committed as `8ef4ea1`. Phase 3 started (`3a` + `3b` done above).
 
-## 2026-12-20 — Phase 2a Migration 1 applied & verified (NOT committed yet)
+## 2026-12-20 — Phase 2a Migration 1 applied & verified (committed as `dd54f8f`)
 
 - Linked repo to NEW Supabase Free project `trace`:
   - Project ref: `zuwvofltmhrbakpvovgv`
@@ -83,7 +101,7 @@
   - Auto-RLS trigger `trg_auto_enable_rls`: verified on scratch table `_rls_trigger_smoke` (`relrowsecurity = true`), then dropped.
   - Extensions: `pg_cron` `1.6.4` (`pg_catalog`), `pg_net` `0.20.4` (`extensions`), `pg_partman` `5.3.1` (`extensions`); PostGIS NOT installed.
   - `private` schema: `anon_usage = false`, `auth_usage = false`.
-- Not committed (user commits manually). Migrations 2–6 await Gemini verification.
+- Committed as `dd54f8f`. Migrations 2–8 subsequently verified & applied in `8ef4ea1`.
 
 ## 2026-12-20 — Phase 2 Backend (plan mode, awaiting plan approval)
 
@@ -126,7 +144,7 @@
 - Build order per `docs/constitution.md` §8: Phase 1 Foundation → Phase 2 Backend →
   Phase 3 Shared core → Phase 4 Tracker → Phase 5 Controller.
 
-## 2026-12-20 — Phase 0 pack prepared (docs + skeleton only)
+## 2026-12-20 — Phase 0 pack prepared (committed as `785ea9e`, docs + skeleton only)
 
 - Phase 0 starter pack built from `final-plan.md` (approved 2026-12-20 00:46)
   + build-workflow research (Spec-Kit structure + GSD fresh-context +
@@ -144,5 +162,4 @@
   `viewer_leases` and `app_releases` (take from Gemini audit PDF Part 2);
   exact realtime payload shapes; the 4 FCM collapse-key names; headless
   tracker → fleet binding mechanics beyond the locked enrollment design.
-- Next step: fresh verifier checks Phase 1 diff, then commit Phase 1 and start
-  Phase 2 (Backend).
+- Historical note: Phase 1 was subsequently verified and committed as `d9d6270`.
