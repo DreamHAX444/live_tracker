@@ -1,0 +1,17 @@
+# gradle/libs.versions.toml — ALL versions pinned here (Phase 0 values from final-plan.md).
+# No version numbers scattered in module build files.
+[versions]
+gradle = "9.9.4"
+agp = "9.5.0"
+kotlin = "2.5.0"
+supabase-kt = "3.9.0"
+room = "2.8.5"
+datastore = "1.2.1"
+# TBD (Phase 1): compose, hilt, ktor, tink, maplibre, detekt, and all other
+# versions — pin here only from the approved technical design, never guessed.
+
+[libraries]
+# TBD (Phase 1): declare libraries here once the technical design pins them.
+
+[plugins]
+# TBD (Phase 1): declare plugins here once the technical design pins them.

@@ -1,0 +1,452 @@
+{
+  "features": [
+    {
+      "id": "B1",
+      "title": "Wake-up & :bg process",
+      "fr": "FR-1, FR-16, FR-17, FR-18",
+      "test_steps": [
+        "Acceptance: All background receivers are bound to :bg; Application.onCreate branches on process name.",
+        "Acceptance: No UI initialisation executes in :bg (verified by killing the UI process).",
+        "Acceptance: Fresh install + permissions granted -> tracker connects and starts working with no login, no pairing code, no setup screen, no UI.",
+        "Acceptance: Anonymous auth session is established and auto-refreshed in :bg.",
+        "Acceptance: Tracker posts zero notifications while running.",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "B2",
+      "title": "Live-send rule",
+      "fr": "FR-2, FR-16, FR-17",
+      "test_steps": [
+        "Acceptance: Live send is decoupled from pairing via RLS-gated Private Broadcast (fleet:live:<device_id>, persist=false).",
+        "Acceptance: Adaptive rate: 3 s / 15 s / 60 s by state.",
+        "Acceptance: Spatio-temporal dedupe (>=20 m / >=15 deg / >=15 min) happens BEFORE the Room Outbox.",
+        "Acceptance: FLP batching + WorkManager when asleep.",
+        "Acceptance: Standing still for 15 min produces no duplicate upload.",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "B3",
+      "title": "Location engine (FLP tiers)",
+      "fr": "FR-3",
+      "test_steps": [
+        "Acceptance: Sleep Standby tier: balanced accuracy, 10 min sample, 30-60 min batch, PendingIntent, zero FGS.",
+        "Acceptance: Awake Live tier: high accuracy, 3 s / 15 s, location FGS.",
+        "Acceptance: One-Shot Probe tier works on demand.",
+        "Acceptance: Tier switches follow the 3-state machine (B6) exactly.",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "B4",
+      "title": "FCM wake",
+      "fr": "FR-4",
+      "test_steps": [
+        "Acceptance: FCM HTTP v1 only (legacy dead; Device Groups / InstanceId dead Sep 29, 2027).",
+        "Acceptance: Visible notification on every wake.",
+        "Acceptance: Downgrades logged (priority vs originalPriority).",
+        "Acceptance: 4 collapse keys, short TTL, monthly token refresh.",
+        "Acceptance: 15 min WorkManager fallback wakes the tracker when push is delayed.",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "B5",
+      "title": "OEM whitelist (Survival Wizard)",
+      "fr": "FR-5",
+      "test_steps": [
+        "Acceptance: Manufacturer-aware Survival Wizard covers Infinix/XOS (Phone Master, Battery Lab, Freezer, Sleep Mode Optimization), Xiaomi (autostart + No restrictions + recents lock + OTA-reset alert), Samsung (Never Sleeping Apps, ~3 d / ~16 d sleep).",
+        "Acceptance: On each OEM the wizard names the exact manufacturer settings.",
+        "Acceptance: Tracker survives a reboot + a night idle on each tested OEM.",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "B6",
+      "title": "State machine (3-state)",
+      "fr": "FR-6",
+      "test_steps": [
+        "Acceptance: States: SLEEP_STANDBY / AWAKE_LIVE / MEDIA_ACTIVE only.",
+        "Acceptance: Every transition is fenced by monotonic state_seq; out-of-order transitions are rejected and logged.",
+        "Acceptance: Zero 60 s sleep heartbeats exist anywhere in the code.",
+        "Acceptance: Manual wake = renewable lease or bounded 15 min hold only.",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "B7",
+      "title": "Heartbeat telemetry",
+      "fr": "FR-7",
+      "test_steps": [
+        "Acceptance: Payload is compact and typed: bearer, signal 0-4 + dBm, battery, location_enabled, bg permission, state_seq, fcm_deprioritized, outbox depth, server-stamped received_at = now().",
+        "Acceptance: 30 s heartbeat runs ONLY while AWAKE_LIVE.",
+        "Acceptance: Sleep uses 15-30 min WorkManager check-ins; no 60 s sleep heartbeat exists.",
+        "Acceptance: Observed interval on a real device matches sleep vs awake.",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "B8",
+      "title": "Token refresh in :bg",
+      "fr": "FR-8",
+      "test_steps": [
+        "Acceptance: enableLifecycleCallbacks=false in :bg only (supabase-kt session-lifecycle trap).",
+        "Acceptance: Mutex-serialized refresh; Json encodeDefaults=true.",
+        "Acceptance: Refresh at >=80% JWT age (~48 min).",
+        "Acceptance: Offline RefreshFailure = paused, never logout.",
+        "Acceptance: Tink DataStore excluded from both backup rules files.",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "B9",
+      "title": "Foreground service types",
+      "fr": "FR-9",
+      "test_steps": [
+        "Acceptance: Zero FGS in SLEEP_STANDBY.",
+        "Acceptance: Location FGS only in AWAKE_LIVE after PermissionChecker passes (permission + master toggle).",
+        "Acceptance: Respects API 34/35 BOOT_COMPLETED FGS bans + Android 17 audio hardening.",
+        "Acceptance: In sleep, no foreground service is listed on the device; awake, exactly one location service runs.",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "B10",
+      "title": "Boot & force-stop recovery",
+      "fr": "FR-10",
+      "test_steps": [
+        "Acceptance: LOCKED_BOOT_COMPLETED (DE markers only) + BOOT_COMPLETED + MY_PACKAGE_REPLACED handled.",
+        "Acceptance: Real reboot is distinguished from post-force-stop via wasForceStopped().",
+        "Acceptance: Idempotent re-registration; no banned FGS started.",
+        "Acceptance: Reboot -> tracker reconnects with no user action; force-stop -> re-registers on next launch.",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "B11",
+      "title": "Kill paths (10-vector survival matrix)",
+      "fr": "FR-11",
+      "test_steps": [
+        "Acceptance: 10-vector survival matrix covered: force-stop, Restricted bucket, LMK, Android 17 MemoryLimiter, Doze, Data Saver, Android 16 job quotas, network handoff, rooted-Pixel Keystore/Frida threat model.",
+        "Acceptance: Scripted ADB kill / Doze / MemoryLimiter / FGS drills pass; the tracker recovers each time.",
+        "Acceptance: Overnight soak shows no forever-awake tracker.",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "B12",
+      "title": "Outbox & sync",
+      "fr": "FR-12",
+      "test_steps": [
+        "Acceptance: Transactional Room Outbox.",
+        "Acceptance: 50-row batches via idempotent RPC.",
+        "Acceptance: ON CONFLICT (device_id, recorded_at, seq) DO NOTHING.",
+        "Acceptance: Offline -> move -> online: all points arrive exactly once, in order.",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "B13",
+      "title": "Media capture (Camera2 fan-out)",
+      "fr": "FR-13",
+      "test_steps": [
+        "Acceptance: Camera2 single shared VideoTrack/AudioTrack fanned out to per-viewer PeerConnections.",
+        "Acceptance: Max 2 video / 4 audio viewers; a third video viewer is refused with a typed error.",
+        "Acceptance: Device Owner or tap-to-accept for stock background camera/mic limits (accepted Android 14-17 limitation).",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "B14",
+      "title": "Location detect + location-on",
+      "fr": "FR-14",
+      "test_steps": [
+        "Acceptance: Detect via LocationManagerCompat.isLocationEnabled() + PermissionChecker + FLP LocationAvailability.",
+        "Acceptance: Silent location-on ONLY on rooted Pixel 6 Pro (su -c cmd location set-location-enabled true) or Device Owner.",
+        "Acceptance: Stock phones: high-priority notification -> tap -> system Location dialog.",
+        "Acceptance: Location off -> banner + cross icon + map marker in the controller.",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "B15",
+      "title": "Update system \u2014 tracker",
+      "fr": "FR-15",
+      "test_steps": [
+        "Acceptance: APKs hosted free on GitHub Releases (<=2 GB/asset).",
+        "Acceptance: Signed manifest in Postgres app_releases; SHA-256 + signing-cert verify before install.",
+        "Acceptance: 3-tier install: silent self-update (Android 12-17) / STATUS_PENDING_USER_ACTION fallback / rooted pm install -r.",
+        "Acceptance: A tampered APK is refused; a test release updates the tracker and the new version is reported.",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "C1",
+      "title": "Controller UI/UX (MapLibre map)",
+      "fr": "FR-19, FR-20",
+      "test_steps": [
+        "Acceptance: MapLibre Native + OpenFreeMap/VersaTiles (no card, no key). One persistent full-screen map canvas.",
+        "Acceptance: State dot = colour + shape (Okabe-Ito). Connection icon = transport badge + 5-level signal colour scale.",
+        "Acceptance: Location-cross icon + map marker + banner when location off.",
+        "Acceptance: Mic/camera/files buttons in device details. 3-dot drawer -> Users -> User Details holds ALL settings.",
+        "Acceptance: 4 named health states (ONLINE_LIVE, IDLE_HEALTHY, DEGRADED, OFFLINE_UNKNOWN) render distinctly; a healthy idle tracker never renders as OFFLINE.",
+        "Acceptance: NO bottom nav on the map; a floating way reaches other screens; app runs full-screen immersive.",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "C2",
+      "title": "Startup & PIN",
+      "fr": "FR-21",
+      "test_steps": [
+        "Acceptance: Pre-PIN warmup = non-PII only (MapLibre engine, blank tiles, JWT refresh).",
+        "Acceptance: All queries / Realtime / Room reads gated behind PIN/biometric.",
+        "Acceptance: FLAG_SECURE on the lock screen (Recents masked).",
+        "Acceptance: Locked app shows no fleet data in memory or on screen.",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "C3",
+      "title": "Watchdog \u2014 controller-open detection (client)",
+      "fr": "FR-22",
+      "test_steps": [
+        "Acceptance: Postgres viewer_leases, server now() only, logical OR across controllers.",
+        "Acceptance: 20 s renewal / 60 s TTL / 10 s debounced onStop release.",
+        "Acceptance: 30 s pg_cron reaper + daily cron.job_run_details pruner (server side, D1).",
+        "Acceptance: Monotonic state_seq fencing; 15 min local tracker ceiling.",
+        "Acceptance: Zero false-sleeps while active, zero forever-awake.",
+        "Acceptance: Open -> tracker wakes; close all controllers -> tracker sleeps within the lease window; kill a controller mid-view -> reaper frees the lease.",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "C4",
+      "title": "Live location display",
+      "fr": "FR-23",
+      "test_steps": [
+        "Acceptance: Marker interpolation between ticks (smooth animation, not jumps).",
+        "Acceptance: EglBase in remember (media-side, shared with C5).",
+        "Acceptance: restartIce debounced 2-5 s; typed error taxonomy.",
+        "Acceptance: Encrypted JPEG snapshot fallback on symmetric CGNAT (shared with C5).",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "C5",
+      "title": "Media viewing (camera/audio)",
+      "fr": "FR-24",
+      "test_steps": [
+        "Acceptance: STUN-only WebRTC; max 2 concurrent video viewers at 480p / 4 audio-only.",
+        "Acceptance: Encrypted periodic JPEG snapshot fallback when video cannot connect (double-symmetric CGNAT, 8-25% of mobile sessions).",
+        "Acceptance: Force a CGNAT failure -> snapshot fallback appears with a clear state; two viewers work, a third is refused.",
+        "Acceptance: Cached last snapshot is the first frame shown while live negotiates (D5).",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "C6",
+      "title": "File system (browse / transfer)",
+      "fr": "FR-25, FR-26",
+      "test_steps": [
+        "Acceptance: Recent-first paginated MediaStore (50/page, DATE_MODIFIED DESC) off the main thread.",
+        "Acceptance: UIDT jobs, 64 KB streaming .part + SHA-256 atomic commit.",
+        "Acceptance: 3-tier transport: (1) LAN HTTP Range, (2) WebRTC DataChannel + free STUN, (3) <=45 MB ephemeral Supabase Storage (exp claim) / >45 MB owner's Google Drive (In Production, drive.file).",
+        "Acceptance: Send-to-device + remote delete included.",
+        "Acceptance: Drive relay: controller opens the resumable upload session, passes only the Location URI to Tracker (PUT needs no Bearer); Controller->Tracker via client-side AES-256-GCM + temp anyone-reader link + key over Supabase. Tracker never sees a Google login.",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "C7",
+      "title": "Auth, roles, PIN",
+      "fr": "FR-27",
+      "test_steps": [
+        "Acceptance: Google Sign-In via Credential Manager only.",
+        "Acceptance: Exactly owner + user (DB CHECK, trigger blocks client role edits).",
+        "Acceptance: PIN = Argon2id or PBKDF2-HMAC-SHA256 600k iterations + salt + Keystore pepper + progressive lockout.",
+        "Acceptance: Dynamic permission-gated UI \u2014 hidden controls leave zero empty space.",
+        "Acceptance: Sign in as a user -> owner-only controls are absent, not blank; five wrong PINs trigger lockout.",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "C8",
+      "title": "Update system \u2014 controller",
+      "fr": "FR-15, FR-28",
+      "test_steps": [
+        "Acceptance: Same manifest (app_releases), SHA-256 + signing-cert verify, and 3-tier install as B15.",
+        "Acceptance: Controller-driven tracker update completes and the tracker reports the new version.",
+        "Acceptance: Both apps covered (B15 = tracker side, C8 = controller side).",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "C9",
+      "title": "Diagnostics",
+      "fr": "FR-29",
+      "test_steps": [
+        "Acceptance: Owner-only (RLS is_owner() + UI gating); unreachable as a user.",
+        "Acceptance: Per-device health matrix: connectivity, OS/OEM/permission posture, FCM/auth/outbox, crash/kill/command forensics incl. MemoryLimiter:AnonSwap and wasForceStopped.",
+        "Acceptance: 5 probe buttons with typed errors \u2014 never blank results, never a bare code.",
+        "Acceptance: Controller installations inventory + remote revoke.",
+        "Acceptance: Saved/active media sessions + Owner Join (max 2 video @480p).",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "C10",
+      "title": "Geofence",
+      "fr": "FR-30",
+      "test_steps": [
+        "Acceptance: Zero FGS.",
+        "Acceptance: >=3 vertices enforced in UI + domain + Postgres CHECK (kills old Bug #4).",
+        "Acceptance: Bounding-circle GeofencingClient + exact ray-casting + accuracy hysteresis + dwell debounce.",
+        "Acceptance: Crossing stamped with real crossed_at; controller open = silent baseline; alarms only for fresh events past the ack watermark (kills old Bug #5).",
+        "Acceptance: A 2-point fence cannot be saved anywhere; cross a fence -> one alarm with the real time; reopen -> no repeat alarm.",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "C11",
+      "title": "Trail",
+      "fr": "FR-31",
+      "test_steps": [
+        "Acceptance: pg_partman daily partitions, 30-day drop.",
+        "Acceptance: Controller Room past-day cache (-93% egress).",
+        "Acceptance: Okabe-Ito palette + shapes/dashes.",
+        "Acceptance: On-device crossings (spatial <=25 m, spatio-temporal <=35 m / <=5 min) + 30 m directional-grid common roads.",
+        "Acceptance: Douglas-Peucker zoom-adaptive simplification, 60 fps scrubber, gaps never interpolated.",
+        "Acceptance: Scrub a day -> smooth, gaps shown as gaps; data older than 30 days is gone.",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "D1",
+      "title": "Watchdog \u2014 backend (leases, reaper, pruner)",
+      "fr": "FR-22, FR-32",
+      "test_steps": [
+        "Acceptance: viewer_leases table with server now() only; logical OR across controllers.",
+        "Acceptance: 30 s pg_cron reaper frees orphaned leases; daily cron.job_run_details pruner.",
+        "Acceptance: Monotonic state_seq fencing on the server.",
+        "Acceptance: 15 min local tracker ceiling enforced on the tracker (B6/C3).",
+        "Acceptance: Kill a controller mid-view -> reaper frees the lease and the tracker sleeps.",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "D2",
+      "title": "Auto-off / farewell (media teardown)",
+      "fr": "FR-32",
+      "test_steps": [
+        "Acceptance: 4 layers: explicit close + 15 s media lease + 30 s pg_cron reaper + tracker ICE/local timeout.",
+        "Acceptance: NonCancellable sequential teardown: capturer -> audio -> tracks -> PeerConnection -> EglBase -> AudioManager -> stopForeground.",
+        "Acceptance: Close mid-stream -> no camera/mic stays on; no orphaned session remains on the server.",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "D3",
+      "title": "Backend \u2014 RLS & hardening",
+      "fr": "FR-33, FR-37, FR-40",
+      "test_steps": [
+        "Acceptance: RLS on 100% of tables + auto-RLS event trigger + (select auth.uid()) initPlan caching + indexed RLS columns.",
+        "Acceptance: Daily cron pruner + 6 h GitHub Actions keep-alive ping + weekly encrypted pg_dump (to Owner's private Drive).",
+        "Acceptance: RLS checklist passes; a second user cannot read the first user's rows; the project stays awake.",
+        "Acceptance: Free-tier sizing verified against the Supabase dashboard in the first month of use.",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "D4",
+      "title": "Loading screens (personalized)",
+      "fr": "FR-34",
+      "test_steps": [
+        "Acceptance: Controller on open: loading screen names what is loading (devices, live data) and shows last-signal time when known.",
+        "Acceptance: Per-device rows show the state dot in 'Syncing' (sky-blue pulsing ring) until the first live frame or lease check resolves.",
+        "Acceptance: Resume grace (Bug #2 rule): hydrate from Room first, show a subtle non-destructive 'Syncing...' chip for up to 5 s before any Offline transition is allowed. Zero Offline flash on frame 1.",
+        "Acceptance: Slow network after PIN: if recovery is not done when the PIN is entered, the personalized loading system takes over (progress text + what is still loading) instead of a blank screen.",
+        "Acceptance: Loading != Offline, everywhere: loading means 'waiting for live data'; OFFLINE_UNKNOWN means 'no signal within threshold'. Never show OFFLINE while still waiting.",
+        "Acceptance: Open on a slow network -> named loading states with last-signal time; zero Offline flash on frame 1.",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    },
+    {
+      "id": "D5",
+      "title": "Camera cache",
+      "fr": "FR-35",
+      "test_steps": [
+        "Acceptance: First load for a device: controller downloads and saves ALL camera information locally (capabilities, last snapshot/frame, session metadata) in Room + disk cache.",
+        "Acceptance: Next loads: read from the saved copy first (instant display), then refresh in the background when live.",
+        "Acceptance: Invalidation: per-device cache is invalidated on tracker version change or explicit refresh.",
+        "Acceptance: A stale cache never blocks the camera screen \u2014 it shows the cached frame with a 'Syncing...' state while live negotiates.",
+        "Acceptance: The cached last snapshot is the first frame shown while live WebRTC negotiates (C4/C5 snapshot fallback).",
+        "Acceptance: Open Camera twice -> second open shows the cached frame instantly with a 'Syncing...' state.",
+        "Run ./scripts/verify-phase.sh and paste the output.",
+        "Manual checks on a real device (Pixel 6 Pro) per docs/checklists/manual-qa-*.md."
+      ],
+      "passes": false
+    }
+  ]
+}

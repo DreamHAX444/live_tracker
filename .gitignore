@@ -1,0 +1,19 @@
+# .gitignore — the repo is PUBLIC. Secrets must never land here.
+local.properties
+*.jks
+*.keystore
+.env
+*.env
+google-services.json
+**/google-services.json
+*sb_secret_*
+*service_role*
+**/*fcm*.json
+**/*service-account*.json
+*.dump
+pg_dump*
+build/
+.gradle/
+*.iml
+.idea/
+.DS_Store
