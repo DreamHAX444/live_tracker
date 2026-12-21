@@ -46,6 +46,7 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                 recordRecoveryMarker(context, action.orEmpty(), wasForceStopped)
                 OutboxSyncWorker.schedulePeriodicCheckIn(context)
                 HeartbeatCheckInWorker.schedulePeriodicCheckIn(context)
+                HeartbeatCheckInWorker.enqueueOneTime(context)
             }
 
             BootRecoveryPolicy.RecoveryKind.IGNORED -> {

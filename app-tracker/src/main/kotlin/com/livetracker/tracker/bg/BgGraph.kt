@@ -3,6 +3,8 @@ package com.livetracker.tracker.bg
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.util.Log
 import com.livetracker.core.common.AppError
 import com.livetracker.core.common.AppResult
@@ -37,6 +39,9 @@ import io.github.jan.supabase.SupabaseClient
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
+import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.security.MessageDigest
 
 sealed interface EnrollmentBootstrapOutcome {
     data class Enrolled(
@@ -187,6 +192,33 @@ class BgGraph(
     }
 
     fun persistedEnrolledDeviceId(): String? = enrollmentMetaPrefs.getString(KEY_ENROLLED_DEVICE_ID, null)
+
+    /**
+     * Returns the lowercase hex SHA-256 digest of the device's hardware-backed AndroidKeyStore
+     * EC public key (created once on first call). Zero private key material ever leaves KeyStore.
+     */
+    fun devicePubkeySha256(): String {
+        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        val existingCert = keyStore.getCertificate(ENROLLMENT_KEY_ALIAS)
+        val publicKeyBytes =
+            if (existingCert != null) {
+                existingCert.publicKey.encoded
+            } else {
+                val generator =
+                    KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, ANDROID_KEYSTORE)
+                generator.initialize(
+                    KeyGenParameterSpec
+                        .Builder(
+                            ENROLLMENT_KEY_ALIAS,
+                            KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY,
+                        ).setDigests(KeyProperties.DIGEST_SHA256)
+                        .build(),
+                )
+                generator.generateKeyPair().public.encoded
+            }
+        val digest = MessageDigest.getInstance("SHA-256").digest(publicKeyBytes)
+        return digest.joinToString(separator = "") { byte -> "%02x".format(byte) }
+    }
 
     /**
      * Sub-Phase 4a §2 headless enrollment bootstrap:
@@ -406,6 +438,8 @@ class BgGraph(
         private const val TAG = "BgGraph"
         private const val TAG_STATE = "TrackerStateMachine"
         private const val ENROLLMENT_META_PREFS = "trace_enrollment_meta"
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val ENROLLMENT_KEY_ALIAS = "trace_enrollment_pubkey"
         private const val KEY_ENROLLED_DEVICE_ID = "enrolled_device_id"
         private const val KEY_REQUEST_ID = "pending_request_id"
         private const val KEY_SHORT_CODE = "pending_short_code"

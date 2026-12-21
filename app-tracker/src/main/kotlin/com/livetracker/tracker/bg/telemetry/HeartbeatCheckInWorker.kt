@@ -19,6 +19,7 @@ import com.livetracker.core.domain.policy.FcmWakePolicy
 import com.livetracker.core.domain.policy.HeartbeatPolicy
 import com.livetracker.tracker.TrackerApplication
 import com.livetracker.tracker.bg.BgGraph
+import com.livetracker.tracker.bg.EnrollmentBootstrapOutcome
 import com.livetracker.tracker.bg.fcm.TraceFirebaseMessagingService
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.concurrent.TimeUnit
@@ -35,21 +36,39 @@ class HeartbeatCheckInWorker(
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
         val bgGraph = resolveBgGraph()
-        val deviceId = bgGraph?.persistedEnrolledDeviceId()
-        val healthRepo = bgGraph?.healthSnapshotRepository
-        val deviceRepo = bgGraph?.deviceRepository
+        if (bgGraph == null) {
+            Log.e(TAG, "BgGraph unavailable; HeartbeatCheckInWorker must run in :bg")
+            return Result.failure()
+        }
+
+        val deviceId =
+            bgGraph.persistedEnrolledDeviceId()
+                ?: when (val outcome = runEnrollmentBootstrap(bgGraph)) {
+                    is EnrollmentBootstrapOutcome.Enrolled -> outcome.deviceId
+                    is EnrollmentBootstrapOutcome.Pending -> {
+                        Log.i(TAG, "Enrollment PENDING (requestId=${outcome.requestId}); keeping heartbeat silent")
+                        return Result.success()
+                    }
+
+                    is EnrollmentBootstrapOutcome.ConfigMissing -> {
+                        Log.e(TAG, "Enrollment config missing: ${outcome.missingKeys.joinToString(", ")}")
+                        return Result.failure()
+                    }
+
+                    is EnrollmentBootstrapOutcome.Halted -> {
+                        Log.w(TAG, "Enrollment halted: ${outcome.reason}")
+                        return if (isTransientEnrollmentFailure(outcome.reason)) {
+                            Result.retry()
+                        } else {
+                            Result.success()
+                        }
+                    }
+                }
+
+        val healthRepo = bgGraph.healthSnapshotRepository
+        val deviceRepo = bgGraph.deviceRepository
 
         return when {
-            bgGraph == null -> {
-                Log.e(TAG, "BgGraph unavailable; HeartbeatCheckInWorker must run in :bg")
-                Result.failure()
-            }
-
-            deviceId.isNullOrBlank() -> {
-                Log.i(TAG, "Tracker not enrolled yet; keeping heartbeat silent")
-                Result.success()
-            }
-
             healthRepo == null || deviceRepo == null -> {
                 Log.w(TAG, "Supabase repositories unavailable (missing keys?)")
                 Result.failure()
@@ -66,6 +85,17 @@ class HeartbeatCheckInWorker(
             }
         }
     }
+
+    private suspend fun runEnrollmentBootstrap(bgGraph: BgGraph): EnrollmentBootstrapOutcome {
+        val fcmToken = fetchCurrentFcmToken()
+        val pubkeySha256 = bgGraph.devicePubkeySha256()
+        return bgGraph.bootstrapEnrollment(pubkeySha256 = pubkeySha256, fcmToken = fcmToken)
+    }
+
+    private fun isTransientEnrollmentFailure(reason: String): Boolean =
+        reason == "ANON_SIGN_IN_FAILED" ||
+            reason == "STATUS_CHECK_FAILED" ||
+            reason == "NETWORK_ERROR"
 
     private suspend fun refreshFcmTokenIfDue(
         bgGraph: BgGraph,
