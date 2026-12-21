@@ -4,6 +4,7 @@ import com.livetracker.core.datasupabase.auth.DataStoreSessionManager
 import com.livetracker.core.domain.repository.TokenStore
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.Auth
+import io.github.jan.supabase.auth.MemoryCodeVerifierCache
 import io.github.jan.supabase.createSupabaseClient
 import io.github.jan.supabase.functions.Functions
 import io.github.jan.supabase.postgrest.Postgrest
@@ -37,6 +38,7 @@ object SupabaseClientFactory {
             defaultSerializer = KotlinXSerializer(traceJson)
             install(Auth) {
                 sessionManager = DataStoreSessionManager(sessionStore, traceJson)
+                codeVerifierCache = MemoryCodeVerifierCache()
                 enableLifecycleCallbacks = !config.isBackgroundProcess
                 alwaysAutoRefresh = false
             }

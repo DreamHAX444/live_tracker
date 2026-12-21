@@ -251,12 +251,16 @@ class BgGraph(
             val existingDeviceId = persistedEnrolledDeviceId()
             if (existingDeviceId != null) {
                 refreshSessionQuietly(auth)
+                recordLastBootstrap("ENROLLED", existingDeviceId)
                 return@withLock EnrollmentBootstrapOutcome.Enrolled(existingDeviceId)
             }
 
+            recordLastBootstrap("ANON_START", "calling ensureAnonymousSession")
             when (val anonResult = auth.ensureAnonymousSession()) {
                 is AppResult.Failure -> {
-                    Log.w(TAG, "ensureAnonymousSession failed: ${anonResult.error}")
+                    val detail = errorReason(anonResult.error)
+                    Log.w(TAG, "ensureAnonymousSession failed: $detail")
+                    recordLastBootstrap("ANON_SIGN_IN_FAILED", detail)
                     return@withLock EnrollmentBootstrapOutcome.Halted("ANON_SIGN_IN_FAILED")
                 }
 
@@ -295,7 +299,9 @@ class BgGraph(
             when (val res = enrollmentRepo.getMyStatus()) {
                 is AppResult.Success -> res.value
                 is AppResult.Failure -> {
-                    Log.w(TAG, "getMyStatus failed: ${res.error}")
+                    val detail = errorReason(res.error)
+                    Log.w(TAG, "getMyStatus failed: $detail")
+                    recordLastBootstrap("STATUS_CHECK_FAILED", detail)
                     return EnrollmentBootstrapOutcome.Halted("STATUS_CHECK_FAILED")
                 }
             }
@@ -342,6 +348,7 @@ class BgGraph(
             is AppResult.Failure -> {
                 val reason = errorReason(requestResult.error)
                 Log.w(TAG, "requestEnrollment failed: $reason")
+                recordLastBootstrap("REQUEST_FAILED", reason)
                 EnrollmentBootstrapOutcome.Halted(reason)
             }
 
@@ -390,9 +397,23 @@ class BgGraph(
             is AppError.Unauthenticated -> error.message ?: "UNAUTHENTICATED"
             is AppError.Validation -> "${error.field}: ${error.reason}"
             is AppError.Storage -> error.message ?: "STORAGE_ERROR"
-            is AppError.Network -> "NETWORK_ERROR"
-            is AppError.Unknown -> error.cause?.message ?: "UNKNOWN_ERROR"
+            is AppError.Network ->
+                "NETWORK_ERROR:${error.cause?.javaClass?.simpleName}:${error.cause?.message.orEmpty()}"
+            is AppError.Unknown ->
+                "${error.cause?.javaClass?.simpleName}:${error.cause?.message ?: "UNKNOWN_ERROR"}"
         }
+
+    internal fun recordLastBootstrap(
+        outcome: String,
+        detail: String?,
+    ) {
+        enrollmentMetaPrefs
+            .edit()
+            .putString(KEY_LAST_OUTCOME, outcome)
+            .putString(KEY_LAST_DETAIL, detail?.take(MAX_DETAIL_LEN).orEmpty())
+            .putLong(KEY_LAST_AT_MS, clock.nowEpochMillis())
+            .apply()
+    }
 
     private fun persistPendingMeta(
         requestId: String?,
@@ -443,6 +464,10 @@ class BgGraph(
         private const val KEY_ENROLLED_DEVICE_ID = "enrolled_device_id"
         private const val KEY_REQUEST_ID = "pending_request_id"
         private const val KEY_SHORT_CODE = "pending_short_code"
+        private const val KEY_LAST_OUTCOME = "last_bootstrap_outcome"
+        private const val KEY_LAST_DETAIL = "last_bootstrap_detail"
+        private const val KEY_LAST_AT_MS = "last_bootstrap_at_ms"
+        private const val MAX_DETAIL_LEN = 200
         private const val MAX_DEVICE_META_LEN = 64
         private const val MAX_OS_VERSION_LEN = 32
         const val PROP_SUPABASE_URL = "SUPABASE_URL"

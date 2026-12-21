@@ -11,6 +11,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
 import com.livetracker.core.common.AppResult
 import com.livetracker.core.datalocal.repository.RoomLocationOutboxRepository
@@ -86,11 +87,20 @@ class HeartbeatCheckInWorker(
         }
     }
 
-    private suspend fun runEnrollmentBootstrap(bgGraph: BgGraph): EnrollmentBootstrapOutcome {
-        val fcmToken = fetchCurrentFcmToken()
-        val pubkeySha256 = bgGraph.devicePubkeySha256()
-        return bgGraph.bootstrapEnrollment(pubkeySha256 = pubkeySha256, fcmToken = fcmToken)
-    }
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun runEnrollmentBootstrap(bgGraph: BgGraph): EnrollmentBootstrapOutcome =
+        try {
+            bgGraph.recordLastBootstrap("WORKER_FCM", "fetching fcm token")
+            val fcmToken = fetchCurrentFcmToken()
+            bgGraph.recordLastBootstrap("WORKER_KEY", "generating pubkey sha256")
+            val pubkeySha256 = bgGraph.devicePubkeySha256()
+            bgGraph.recordLastBootstrap("WORKER_BOOTSTRAP", "calling bootstrapEnrollment")
+            bgGraph.bootstrapEnrollment(pubkeySha256 = pubkeySha256, fcmToken = fcmToken)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Enrollment bootstrap crashed: ${t.javaClass.simpleName}: ${t.message}", t)
+            bgGraph.recordLastBootstrap("EXCEPTION", "${t.javaClass.simpleName}:${t.message}")
+            EnrollmentBootstrapOutcome.Halted("EXCEPTION:${t.javaClass.simpleName}")
+        }
 
     private fun isTransientEnrollmentFailure(reason: String): Boolean =
         reason == "ANON_SIGN_IN_FAILED" ||
@@ -106,32 +116,61 @@ class HeartbeatCheckInWorker(
         if (!FcmWakePolicy.isTokenRefreshDue(lastRegisteredEpochMs = lastRegistered, nowEpochMs = now)) {
             return
         }
-        val token = fetchCurrentFcmToken() ?: return
+        val tokenResult = fetchCurrentFcmTokenResult(bgGraph)
+        val token = tokenResult.first
+        if (token.isNullOrBlank()) {
+            bgGraph.recordLastBootstrap("FCM_TOKEN_NULL", tokenResult.second)
+            return
+        }
         when (val res = deviceRepo.registerDevicePushToken(token)) {
             is AppResult.Success -> {
                 TraceFirebaseMessagingService.saveTokenTimestamp(applicationContext, now)
+                bgGraph.recordLastBootstrap("FCM_TOKEN_OK", "registered")
                 Log.i(TAG, "Monthly FCM token refresh registered")
             }
 
-            is AppResult.Failure -> Log.w(TAG, "Monthly FCM token refresh failed: ${res.error}")
+            is AppResult.Failure -> {
+                bgGraph.recordLastBootstrap("FCM_TOKEN_FAILED", res.error.toString())
+                Log.w(TAG, "Monthly FCM token refresh failed: ${res.error}")
+            }
         }
     }
 
-    private suspend fun fetchCurrentFcmToken(): String? =
+    private suspend fun fetchCurrentFcmToken(): String? = fetchCurrentFcmTokenResult(null).first
+
+    private suspend fun fetchCurrentFcmTokenResult(bgGraph: BgGraph?): Pair<String?, String> =
         try {
+            if (FirebaseApp.getApps(applicationContext).isEmpty()) {
+                FirebaseApp.initializeApp(applicationContext)
+            }
             suspendCancellableCoroutine { cont ->
                 FirebaseMessaging
                     .getInstance()
                     .token
                     .addOnCompleteListener { task ->
                         if (cont.isActive) {
-                            cont.resume(if (task.isSuccessful) task.result else null)
+                            if (task.isSuccessful) {
+                                val result = task.result
+                                if (result.isNullOrBlank()) {
+                                    cont.resume(null to "EMPTY_RESULT")
+                                } else {
+                                    cont.resume(result to "OK")
+                                }
+                            } else {
+                                val ex = task.exception
+                                val detail =
+                                    "${ex?.javaClass?.simpleName ?: "Unknown"}:${ex?.message.orEmpty()}"
+                                Log.w(TAG, "FCM token task failed: $detail", ex)
+                                cont.resume(null to detail)
+                            }
                         }
                     }
             }
         } catch (e: IllegalStateException) {
-            Log.w(TAG, "FirebaseMessaging unavailable (missing google-services.json?): ${e.message}")
-            null
+            val detail = "IllegalStateException:${e.message.orEmpty()}"
+            Log.w(TAG, "FirebaseMessaging unavailable: $detail")
+            bgGraph?.recordLastBootstrap("FCM_TOKEN_EXCEPTION", detail)
+            null to detail
         }
 
     private fun resolveBgGraph(): BgGraph? = (applicationContext as? TrackerApplication)?.bgGraph
@@ -172,7 +211,7 @@ class HeartbeatCheckInWorker(
                     .build()
             WorkManager
                 .getInstance(context.applicationContext)
-                .enqueueUniqueWork(UNIQUE_ONE_TIME_NAME, ExistingWorkPolicy.KEEP, request)
+                .enqueueUniqueWork(UNIQUE_ONE_TIME_NAME, ExistingWorkPolicy.REPLACE, request)
         }
     }
 }

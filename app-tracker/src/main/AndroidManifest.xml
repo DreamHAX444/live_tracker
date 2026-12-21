@@ -26,14 +26,26 @@
         android:name="android.permission.POST_NOTIFICATIONS"
         tools:node="remove" />
 
-    <!-- Headless tracker: zero launcher activity, zero notifications. -->
+    <!-- Tracker launcher SetupActivity: shows in app drawer and requests permissions on tap. Zero notifications. -->
     <!-- All tracker <service> and <receiver> entries (4b/4c) MUST declare android:process=":bg". -->
     <application
         android:name=".TrackerApplication"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
+        android:label="Trace Tracker"
         android:usesCleartextTraffic="false">
+
+        <activity
+            android:name=".SetupActivity"
+            android:exported="true"
+            android:label="Trace Tracker"
+            android:theme="@android:style/Theme.Material.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
 
         <!-- Disable default WorkManager startup so TrackerApplication.workManagerConfiguration runs in :bg. -->
         <provider

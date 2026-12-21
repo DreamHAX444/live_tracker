@@ -3,6 +3,7 @@ package com.livetracker.tracker
 import android.app.Application
 import android.util.Log
 import androidx.work.Configuration
+import com.google.firebase.FirebaseApp
 import com.livetracker.tracker.bg.BgGraph
 
 /**
@@ -30,6 +31,10 @@ class TrackerApplication :
         val processName = getProcessName()
         if (processName.endsWith(BG_PROCESS_SUFFIX)) {
             Log.i(TAG, "Starting :bg process ($processName)")
+            if (FirebaseApp.getApps(applicationContext).isEmpty()) {
+                val app = FirebaseApp.initializeApp(applicationContext)
+                Log.i(TAG, "Initialized FirebaseApp in :bg (ok=${app != null})")
+            }
             bgGraph = BgGraph(applicationContext)
         } else {
             Log.i(TAG, "Starting headless tracker main process ($processName); no UI or :bg init")
