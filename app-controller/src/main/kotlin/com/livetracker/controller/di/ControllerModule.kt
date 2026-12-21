@@ -14,20 +14,30 @@ import com.livetracker.core.datalocal.repository.RoomCameraCacheRepository
 import com.livetracker.core.datasupabase.SupabaseClientFactory
 import com.livetracker.core.datasupabase.SupabaseConfig
 import com.livetracker.core.datasupabase.auth.AuthSessionManager
+import com.livetracker.core.datasupabase.realtime.PrivateBroadcastClient
 import com.livetracker.core.datasupabase.repository.SupabaseDeviceRepository
+import com.livetracker.core.datasupabase.repository.SupabaseLeaseRepository
 import com.livetracker.core.datasupabase.repository.SupabaseProfileRepository
 import com.livetracker.core.domain.repository.AuthSessionRepository
 import com.livetracker.core.domain.repository.CameraCacheRepository
+import com.livetracker.core.domain.repository.DeviceRepository
+import com.livetracker.core.domain.repository.LeaseRepository
 import com.livetracker.core.domain.repository.ProfileRepository
+import com.livetracker.core.domain.repository.RealtimeBroadcastRepository
 import com.livetracker.core.domain.repository.TokenStore
 import com.livetracker.feature.auth.PinLockManager
 import com.livetracker.feature.auth.PinStore
+import com.livetracker.feature.map.ControllerIdProvider
+import com.livetracker.feature.map.ControllerSettingsStore
+import com.livetracker.feature.map.EncryptedControllerSettingsStore
+import com.livetracker.feature.map.FileControllerIdProvider
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import io.github.jan.supabase.SupabaseClient
+import kotlinx.serialization.json.Json
 import java.util.logging.Logger
 import javax.inject.Singleton
 
@@ -90,6 +100,38 @@ object ControllerModule {
     @Provides
     @Singleton
     fun provideDeviceRepo(c: SupabaseClient?): SupabaseDeviceRepository? = c?.let(::SupabaseDeviceRepository)
+
+    @Provides
+    @Singleton
+    fun provideDeviceRepository(repo: SupabaseDeviceRepository?): DeviceRepository? = repo
+
+    @Provides
+    @Singleton
+    fun provideJson(): Json = Json { ignoreUnknownKeys = true }
+
+    @Provides
+    @Singleton
+    fun provideLeaseRepository(c: SupabaseClient?): LeaseRepository? = c?.let(::SupabaseLeaseRepository)
+
+    @Provides
+    @Singleton
+    fun provideRealtimeBroadcastRepository(
+        c: SupabaseClient?,
+        json: Json,
+    ): RealtimeBroadcastRepository? = c?.let { PrivateBroadcastClient(it, json) }
+
+    @Provides
+    @Singleton
+    fun provideControllerIdProvider(
+        @ApplicationContext context: Context,
+    ): ControllerIdProvider = FileControllerIdProvider(context.filesDir)
+
+    @Provides
+    @Singleton
+    fun provideControllerSettingsStore(
+        @ApplicationContext context: Context,
+        aead: Aead,
+    ): ControllerSettingsStore = EncryptedControllerSettingsStore.create(context, aead)
 
     @Provides
     @Singleton

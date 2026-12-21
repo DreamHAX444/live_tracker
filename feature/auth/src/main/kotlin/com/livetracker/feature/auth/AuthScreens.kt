@@ -46,6 +46,7 @@ fun AuthGateHost(
     onBiometricClick: () -> Unit,
     onRetryPostPin: () -> Unit,
     modifier: Modifier = Modifier,
+    unlockedContent: @Composable (AuthGateState.Unlocked) -> Unit = { UnlockedAuthPlaceholder(state = it) },
 ) {
     Surface(
         modifier = modifier.fillMaxSize(),
@@ -94,7 +95,7 @@ fun AuthGateHost(
                 )
 
             is AuthGateState.Unlocked ->
-                UnlockedAuthPlaceholder(state = state)
+                unlockedContent(state)
         }
     }
 }

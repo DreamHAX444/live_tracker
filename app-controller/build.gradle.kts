@@ -53,6 +53,7 @@ dependencies {
     implementation(project(":core:design-system"))
     implementation(project(":core:navigation"))
     implementation(project(":feature:auth"))
+    implementation(project(":feature:map"))
 
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
@@ -60,6 +61,7 @@ dependencies {
     implementation(libs.compose.material3)
     implementation(libs.androidx.activity.compose)
     implementation(libs.tink.android)
+    implementation(libs.kotlinx.serialization.json)
 
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)

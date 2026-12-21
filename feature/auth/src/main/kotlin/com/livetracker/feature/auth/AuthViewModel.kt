@@ -2,8 +2,8 @@ package com.livetracker.feature.auth
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.livetracker.core.common.AppError
 import com.livetracker.core.common.AppResult
+import com.livetracker.core.common.toUserMessage
 import com.livetracker.core.designsystem.component.PostPinStage
 import com.livetracker.core.domain.repository.AuthSessionRepository
 import com.livetracker.core.domain.repository.ProfileRepository
@@ -281,16 +281,4 @@ class AuthViewModel
             const val LOCKOUT_TICK_MILLIS: Long = 1_000L
             private val logger: Logger = Logger.getLogger("AuthViewModel")
         }
-    }
-
-fun AppError.toUserMessage(): String =
-    when (this) {
-        is AppError.Unauthenticated -> message ?: "Authentication required."
-        is AppError.Forbidden -> message ?: "Access denied ($code)."
-        is AppError.DomainConflict -> message ?: "Request conflict ($code)."
-        is AppError.Network -> "Network unavailable. Check connection and try again."
-        is AppError.Validation -> reason
-        is AppError.RateLimited -> "Rate limited ($code). Please wait and retry."
-        is AppError.Storage -> message ?: "Local storage error."
-        is AppError.Unknown -> cause?.message ?: "Unexpected error."
     }
