@@ -6,6 +6,7 @@ import com.livetracker.core.datasupabase.dto.EphemeralTransferRequestDto
 import com.livetracker.core.datasupabase.dto.EphemeralTransferResponseDto
 import com.livetracker.core.datasupabase.mapDomainErrorCode
 import com.livetracker.core.datasupabase.safeSupabaseCall
+import com.livetracker.core.domain.files.FileTransferPolicy
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.functions.functions
 import io.ktor.client.call.body
@@ -48,6 +49,6 @@ class SupabaseEphemeralTransferClient(
 
     companion object {
         const val FUNCTION_NAME: String = "create-ephemeral-transfer-url"
-        const val MAX_EPHEMERAL_BYTES: Long = 45_000_000L
+        const val MAX_EPHEMERAL_BYTES: Long = FileTransferPolicy.MAX_EPHEMERAL_BYTES
     }
 }

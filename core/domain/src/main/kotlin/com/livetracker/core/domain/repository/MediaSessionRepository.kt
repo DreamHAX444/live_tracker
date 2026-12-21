@@ -17,4 +17,6 @@ interface MediaSessionRepository {
         sessionId: String,
         endReason: String = "explicit_close",
     ): AppResult<Unit>
+
+    suspend fun listActiveForDevice(deviceId: String): AppResult<List<MediaSession>> = AppResult.Success(emptyList())
 }

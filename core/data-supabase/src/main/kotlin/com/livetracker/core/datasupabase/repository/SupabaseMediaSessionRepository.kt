@@ -16,6 +16,8 @@ import com.livetracker.core.domain.repository.MediaSessionRepository
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.rpc
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 
 class SupabaseMediaSessionRepository(
     private val client: SupabaseClient,
@@ -83,6 +85,44 @@ class SupabaseMediaSessionRepository(
             }
         }
 
+    override suspend fun listActiveForDevice(deviceId: String): AppResult<List<MediaSession>> =
+        when (
+            val call =
+                safeSupabaseCall {
+                    client.postgrest
+                        .rpc(
+                            function = "list_active_media_sessions",
+                            parameters = ListActiveMediaSessionsRequestDto(deviceId = deviceId),
+                        ).decodeList<MediaSessionRowDto>()
+                }
+        ) {
+            is AppResult.Failure -> call
+            is AppResult.Success ->
+                AppResult.Success(
+                    call.value.map { row ->
+                        MediaSession(
+                            id = row.id,
+                            deviceId = row.deviceId,
+                            controllerId = row.controllerId,
+                            startedBy = row.startedBy,
+                            startedByRole = row.startedByRole,
+                            sessionType =
+                                row.sessionType?.let { raw ->
+                                    MediaSessionType.entries.firstOrNull { it.name == raw }
+                                },
+                            status =
+                                MediaSessionStatus.entries.firstOrNull { it.name == row.status }
+                                    ?: MediaSessionStatus.NEGOTIATING,
+                            startedAtIso = row.startedAt,
+                            lastSeenAtIso = row.lastSeenAt,
+                            leaseExpiresAtIso = row.leaseExpiresAt,
+                            endedAtIso = row.endedAt,
+                            endReason = row.endReason,
+                        )
+                    },
+                )
+        }
+
     private fun mapSession(
         dto: MediaSessionRpcResponseDto,
         fallbackDeviceId: String?,
@@ -114,4 +154,25 @@ class SupabaseMediaSessionRepository(
                 onFailure = { AppResult.Failure(AppError.Unknown(cause = it)) },
             )
         }
+
+    @Serializable
+    private data class ListActiveMediaSessionsRequestDto(
+        @SerialName("p_device_id") val deviceId: String,
+    )
+
+    @Serializable
+    private data class MediaSessionRowDto(
+        val id: String,
+        @SerialName("device_id") val deviceId: String? = null,
+        @SerialName("controller_id") val controllerId: String? = null,
+        @SerialName("started_by") val startedBy: String? = null,
+        @SerialName("started_by_role") val startedByRole: String? = null,
+        @SerialName("session_type") val sessionType: String? = null,
+        val status: String,
+        @SerialName("started_at") val startedAt: String? = null,
+        @SerialName("last_seen_at") val lastSeenAt: String? = null,
+        @SerialName("lease_expires_at") val leaseExpiresAt: String,
+        @SerialName("ended_at") val endedAt: String? = null,
+        @SerialName("end_reason") val endReason: String? = null,
+    )
 }

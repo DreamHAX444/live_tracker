@@ -23,6 +23,7 @@ data class MediaSession(
     val deviceId: String? = null,
     val controllerId: String? = null,
     val startedBy: String? = null,
+    val startedByRole: String? = null,
     val sessionType: MediaSessionType? = null,
     val status: MediaSessionStatus,
     val startedAtIso: String? = null,

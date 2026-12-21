@@ -54,6 +54,8 @@ dependencies {
     implementation(project(":core:navigation"))
     implementation(project(":feature:auth"))
     implementation(project(":feature:map"))
+    implementation(project(":feature:media"))
+    implementation(project(":feature:files"))
 
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)

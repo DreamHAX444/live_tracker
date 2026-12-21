@@ -2,6 +2,7 @@ package com.livetracker.controller
 
 import android.os.Bundle
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.DisposableEffect
@@ -18,12 +19,20 @@ import androidx.lifecycle.lifecycleScope
 import com.livetracker.core.common.AppResult
 import com.livetracker.core.common.toUserMessage
 import com.livetracker.core.designsystem.theme.TraceTheme
+import com.livetracker.core.domain.media.MediaViewerMode
+import com.livetracker.core.domain.model.UserRole
+import com.livetracker.core.navigation.MediaRouteMode
 import com.livetracker.feature.auth.AuthGateHost
 import com.livetracker.feature.auth.AuthViewModel
 import com.livetracker.feature.auth.BiometricUnlockHelper
 import com.livetracker.feature.auth.GoogleCredentialSignIn
+import com.livetracker.feature.files.FilesScreen
+import com.livetracker.feature.files.FilesViewModel
+import com.livetracker.feature.files.LocalMediaStoreBrowser
 import com.livetracker.feature.map.MapShellHost
 import com.livetracker.feature.map.MapViewModel
+import com.livetracker.feature.media.MediaScreen
+import com.livetracker.feature.media.MediaViewModel
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
 
@@ -103,7 +112,7 @@ class MainActivity : FragmentActivity() {
     }
 }
 
-@Suppress("FunctionNaming")
+@Suppress("FunctionNaming", "LongMethod")
 @androidx.compose.runtime.Composable
 private fun UnlockedMapRoute(profile: com.livetracker.core.domain.model.UserProfile) {
     val mapViewModel: MapViewModel = hiltViewModel()
@@ -120,8 +129,78 @@ private fun UnlockedMapRoute(profile: com.livetracker.core.domain.model.UserProf
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
     MapShellHost(
         viewModel = mapViewModel,
         activeUser = profile,
+        mediaRouteContent = { deviceId, routeMode, onBack ->
+            val mediaViewModel: MediaViewModel = hiltViewModel()
+            val mediaState by mediaViewModel.state.collectAsState()
+            val viewerMode =
+                when (routeMode) {
+                    MediaRouteMode.CAMERA -> MediaViewerMode.AUDIO_AND_VIDEO
+                    MediaRouteMode.MIC -> MediaViewerMode.AUDIO_ONLY
+                }
+            LaunchedEffect(deviceId, viewerMode, profile.id) {
+                mediaViewModel.start(
+                    deviceId = deviceId,
+                    controllerId = profile.id,
+                    mode = viewerMode,
+                    isOwner = profile.role == UserRole.OWNER,
+                )
+            }
+            DisposableEffect(mediaViewModel) {
+                onDispose { mediaViewModel.closeAndTeardown() }
+            }
+            BackHandler {
+                mediaViewModel.closeAndTeardown()
+                onBack()
+            }
+            MediaScreen(
+                state = mediaState,
+                onSwitchMode = mediaViewModel::switchMode,
+                onSelectCadence = mediaViewModel::setSnapshotCadence,
+                onRetryIce = mediaViewModel::requestIceRestart,
+                onBack = {
+                    mediaViewModel.closeAndTeardown()
+                    onBack()
+                },
+            )
+        },
+        filesRouteContent = { deviceId, onBack ->
+            val filesViewModel: FilesViewModel = hiltViewModel()
+            val filesState by filesViewModel.state.collectAsState()
+            val browser = remember(context) { LocalMediaStoreBrowser(context.contentResolver) }
+            val loadPage: (Int) -> Unit = { targetOffset ->
+                scope.launch {
+                    filesViewModel.setLoading(true)
+                    try {
+                        filesViewModel.setLocalPage(browser.queryPage(offset = targetOffset))
+                    } catch (error: SecurityException) {
+                        filesViewModel.setLoadError(
+                            error.message ?: "Storage/media permission denied. Grant permission to browse files.",
+                        )
+                    } catch (error: IllegalStateException) {
+                        filesViewModel.setLoadError(error.message ?: "Unable to query device files.")
+                    }
+                }
+            }
+            LaunchedEffect(deviceId, profile.role) {
+                filesViewModel.bindDevice(deviceId = deviceId, isOwner = profile.role == UserRole.OWNER)
+                loadPage(0)
+            }
+            FilesScreen(
+                state = filesState,
+                onDownload = { item ->
+                    filesViewModel.startTransfer(item, mode = "download", destinationDir = context.filesDir)
+                },
+                onSendToDevice = { item -> filesViewModel.startTransfer(item, mode = "upload") },
+                onRemoteDelete = filesViewModel::requestRemoteDelete,
+                onLoadMore = { loadPage(filesState.offset) },
+                onRetry = { loadPage(0) },
+                onBack = onBack,
+            )
+        },
     )
 }

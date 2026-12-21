@@ -15,22 +15,35 @@ import com.livetracker.core.datasupabase.SupabaseClientFactory
 import com.livetracker.core.datasupabase.SupabaseConfig
 import com.livetracker.core.datasupabase.auth.AuthSessionManager
 import com.livetracker.core.datasupabase.realtime.PrivateBroadcastClient
+import com.livetracker.core.datasupabase.repository.SupabaseCommandRepository
 import com.livetracker.core.datasupabase.repository.SupabaseDeviceRepository
+import com.livetracker.core.datasupabase.repository.SupabaseEphemeralTransferClient
 import com.livetracker.core.datasupabase.repository.SupabaseLeaseRepository
+import com.livetracker.core.datasupabase.repository.SupabaseMediaSessionRepository
 import com.livetracker.core.datasupabase.repository.SupabaseProfileRepository
 import com.livetracker.core.domain.repository.AuthSessionRepository
 import com.livetracker.core.domain.repository.CameraCacheRepository
+import com.livetracker.core.domain.repository.CommandRepository
 import com.livetracker.core.domain.repository.DeviceRepository
 import com.livetracker.core.domain.repository.LeaseRepository
+import com.livetracker.core.domain.repository.MediaSessionRepository
 import com.livetracker.core.domain.repository.ProfileRepository
 import com.livetracker.core.domain.repository.RealtimeBroadcastRepository
 import com.livetracker.core.domain.repository.TokenStore
 import com.livetracker.feature.auth.PinLockManager
 import com.livetracker.feature.auth.PinStore
+import com.livetracker.feature.files.BlockedDriveRelayClient
+import com.livetracker.feature.files.DriveRelayClient
+import com.livetracker.feature.files.EphemeralHttpTransferRunner
+import com.livetracker.feature.files.HttpUrlConnectionTransferRunner
 import com.livetracker.feature.map.ControllerIdProvider
 import com.livetracker.feature.map.ControllerSettingsStore
 import com.livetracker.feature.map.EncryptedControllerSettingsStore
 import com.livetracker.feature.map.FileControllerIdProvider
+import com.livetracker.feature.media.ControllerMediaBackend
+import com.livetracker.feature.media.DefaultEglBaseHolder
+import com.livetracker.feature.media.EglBaseHolder
+import com.livetracker.feature.media.StunOnlyWebRtcMediaBackend
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -168,4 +181,44 @@ object ControllerModule {
         cameraCacheRepository: CameraCacheRepository,
         clock: Clock,
     ): PinLockManager = PinLockManager(pinStore, aead, cameraCacheRepository, clock)
+
+    @Provides
+    @Singleton
+    fun provideMediaSessionRepository(client: SupabaseClient?): MediaSessionRepository? =
+        client?.let {
+            SupabaseMediaSessionRepository(it)
+        }
+
+    @Provides
+    @Singleton
+    fun provideCommandRepository(
+        c: SupabaseClient?,
+        json: Json,
+    ): CommandRepository? = c?.let { SupabaseCommandRepository(it, json) }
+
+    @Provides
+    @Singleton
+    fun provideEphemeralTransferClient(client: SupabaseClient?): SupabaseEphemeralTransferClient? =
+        client?.let {
+            SupabaseEphemeralTransferClient(it)
+        }
+
+    @Provides
+    @Singleton
+    fun provideEglBaseHolder(): EglBaseHolder = DefaultEglBaseHolder()
+
+    @Provides
+    @Singleton
+    fun provideControllerMediaBackend(holder: EglBaseHolder): ControllerMediaBackend =
+        StunOnlyWebRtcMediaBackend(
+            eglBaseHolder = holder,
+        )
+
+    @Provides
+    @Singleton
+    fun provideDriveRelayClient(): DriveRelayClient = BlockedDriveRelayClient()
+
+    @Provides
+    @Singleton
+    fun provideEphemeralHttpTransferRunner(): EphemeralHttpTransferRunner = HttpUrlConnectionTransferRunner()
 }

@@ -32,6 +32,8 @@ googleid = "1.2.1"
 biometric = "1.4.0"
 hilt-navigation-compose = "1.4.0"
 activity-compose = "1.13.1"
+# Verified 16 KB ELF aligned (jni/arm64-v8a/libjingle_peerconnection_so.so PT_LOAD p_align = 0x4000) on 2026-12-21.
+stream-webrtc-android = "1.3.10"
 
 [libraries]
 # Build-logic convention plugin dependencies
@@ -81,6 +83,7 @@ androidx-biometric = { module = "androidx.biometric:biometric", version.ref = "b
 androidx-hilt-navigation-compose = { module = "androidx.hilt:hilt-navigation-compose", version.ref = "hilt-navigation-compose" }
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity-compose" }
 kotlin-metadata-jvm = { module = "org.jetbrains.kotlin:kotlin-metadata-jvm", version.ref = "kotlin" }
+stream-webrtc-android = { module = "io.getstream:stream-webrtc-android", version.ref = "stream-webrtc-android" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

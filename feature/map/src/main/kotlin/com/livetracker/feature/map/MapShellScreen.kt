@@ -67,6 +67,12 @@ fun MapShellHost(
     viewModel: MapViewModel,
     activeUser: UserProfile,
     modifier: Modifier = Modifier,
+    mediaRouteContent: (
+        @Composable (deviceId: String, mode: MediaRouteMode, onBack: () -> Unit) -> Unit
+    )? = null,
+    filesRouteContent: (
+        @Composable (deviceId: String, onBack: () -> Unit) -> Unit
+    )? = null,
 ) {
     LaunchedEffect(activeUser.id, activeUser.role) {
         viewModel.bindActiveUser(activeUser)
@@ -106,6 +112,8 @@ fun MapShellHost(
                 activeUser = activeUser,
                 viewModel = viewModel,
                 onOpenDrawer = { scope.launch { drawerState.open() } },
+                mediaRouteContent = mediaRouteContent,
+                filesRouteContent = filesRouteContent,
             )
         }
     }
@@ -119,6 +127,12 @@ private fun MapRouteContent(
     activeUser: UserProfile,
     viewModel: MapViewModel,
     onOpenDrawer: () -> Unit,
+    mediaRouteContent: (
+        @Composable (deviceId: String, mode: MediaRouteMode, onBack: () -> Unit) -> Unit
+    )?,
+    filesRouteContent: (
+        @Composable (deviceId: String, onBack: () -> Unit) -> Unit
+    )?,
 ) {
     when (route) {
         ControllerRoute.Map,
@@ -151,6 +165,20 @@ private fun MapRouteContent(
                 onLocationOffAlertsChange = viewModel::updateLocationOffAlerts,
                 onBack = viewModel::navigateBack,
             )
+
+        is ControllerRoute.Media ->
+            if (mediaRouteContent != null) {
+                mediaRouteContent(route.deviceId, route.mode, viewModel::navigateBack)
+            } else {
+                FutureRouteHost(route = route, onBack = viewModel::navigateBack)
+            }
+
+        is ControllerRoute.Files ->
+            if (filesRouteContent != null) {
+                filesRouteContent(route.deviceId, viewModel::navigateBack)
+            } else {
+                FutureRouteHost(route = route, onBack = viewModel::navigateBack)
+            }
 
         else -> FutureRouteHost(route = route, onBack = viewModel::navigateBack)
     }
