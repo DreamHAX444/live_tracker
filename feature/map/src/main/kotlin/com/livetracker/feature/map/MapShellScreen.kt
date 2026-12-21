@@ -73,6 +73,12 @@ fun MapShellHost(
     filesRouteContent: (
         @Composable (deviceId: String, onBack: () -> Unit) -> Unit
     )? = null,
+    diagnosticsRouteContent: (
+        @Composable (onOpenMedia: (String) -> Unit, onBack: () -> Unit) -> Unit
+    )? = null,
+    updatesRouteContent: (
+        @Composable (onBack: () -> Unit) -> Unit
+    )? = null,
 ) {
     LaunchedEffect(activeUser.id, activeUser.role) {
         viewModel.bindActiveUser(activeUser)
@@ -114,12 +120,14 @@ fun MapShellHost(
                 onOpenDrawer = { scope.launch { drawerState.open() } },
                 mediaRouteContent = mediaRouteContent,
                 filesRouteContent = filesRouteContent,
+                diagnosticsRouteContent = diagnosticsRouteContent,
+                updatesRouteContent = updatesRouteContent,
             )
         }
     }
 }
 
-@Suppress("FunctionNaming")
+@Suppress("FunctionNaming", "CyclomaticComplexMethod", "LongMethod")
 @Composable
 private fun MapRouteContent(
     route: ControllerRoute,
@@ -132,6 +140,12 @@ private fun MapRouteContent(
     )?,
     filesRouteContent: (
         @Composable (deviceId: String, onBack: () -> Unit) -> Unit
+    )?,
+    diagnosticsRouteContent: (
+        @Composable (onOpenMedia: (String) -> Unit, onBack: () -> Unit) -> Unit
+    )?,
+    updatesRouteContent: (
+        @Composable (onBack: () -> Unit) -> Unit
     )?,
 ) {
     when (route) {
@@ -176,6 +190,30 @@ private fun MapRouteContent(
         is ControllerRoute.Files ->
             if (filesRouteContent != null) {
                 filesRouteContent(route.deviceId, viewModel::navigateBack)
+            } else {
+                FutureRouteHost(route = route, onBack = viewModel::navigateBack)
+            }
+
+        ControllerRoute.Diagnostics ->
+            if (state.isOwner && diagnosticsRouteContent != null) {
+                diagnosticsRouteContent(
+                    { deviceId ->
+                        viewModel.navigateTo(ControllerRoute.Media(deviceId = deviceId, mode = MediaRouteMode.CAMERA))
+                    },
+                    viewModel::navigateBack,
+                )
+            } else if (!state.isOwner) {
+                // Non-owner can never view Diagnostics; redirect via LaunchedEffect (no composition side effect).
+                LaunchedEffect(route) { viewModel.navigateBack() }
+            } else {
+                FutureRouteHost(route = route, onBack = viewModel::navigateBack)
+            }
+
+        ControllerRoute.Updates ->
+            if (state.isOwner && updatesRouteContent != null) {
+                updatesRouteContent(viewModel::navigateBack)
+            } else if (!state.isOwner) {
+                LaunchedEffect(route) { viewModel.navigateBack() }
             } else {
                 FutureRouteHost(route = route, onBack = viewModel::navigateBack)
             }

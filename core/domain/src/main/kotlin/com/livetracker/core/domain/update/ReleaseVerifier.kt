@@ -3,6 +3,8 @@ package com.livetracker.core.domain.update
 import com.livetracker.core.common.AppError
 import com.livetracker.core.common.AppResult
 import com.livetracker.core.domain.model.AppRelease
+import java.io.File
+import java.io.InputStream
 import java.security.MessageDigest
 
 /**
@@ -147,17 +149,31 @@ class ReleaseVerifier(
         private const val BYTE_MASK: Int = 0xFF
         private const val NIBBLE_MASK: Int = 0x0F
         private const val NIBBLE_SHIFT: Int = 4
+        private const val STREAM_BUFFER_BYTES: Int = 64 * 1024
 
-        fun sha256Hex(bytes: ByteArray): String {
-            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-            return buildString(digest.size * 2) {
+        fun sha256Hex(bytes: ByteArray): String = formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+
+        fun sha256Hex(file: File): String = file.inputStream().buffered().use(::sha256Hex)
+
+        fun sha256Hex(input: InputStream): String {
+            val md = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(STREAM_BUFFER_BYTES)
+            var read = input.read(buffer)
+            while (read >= 0) {
+                if (read > 0) md.update(buffer, 0, read)
+                read = input.read(buffer)
+            }
+            return formatHex(md.digest())
+        }
+
+        private fun formatHex(digest: ByteArray): String =
+            buildString(digest.size * 2) {
                 for (b in digest) {
                     val v = b.toInt() and BYTE_MASK
                     append(HEX_CHARS[v ushr NIBBLE_SHIFT])
                     append(HEX_CHARS[v and NIBBLE_MASK])
                 }
             }
-        }
 
         private fun isSha256Hex(value: String): Boolean =
             value.length == SHA256_HEX_LENGTH &&

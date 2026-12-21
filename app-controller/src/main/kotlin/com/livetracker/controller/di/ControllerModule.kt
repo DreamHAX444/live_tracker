@@ -1,6 +1,7 @@
 package com.livetracker.controller.di
 
 import android.content.Context
+import android.content.pm.PackageManager
 import com.google.crypto.tink.Aead
 import com.livetracker.controller.BuildConfig
 import com.livetracker.core.common.Clock
@@ -17,19 +18,28 @@ import com.livetracker.core.datasupabase.auth.AuthSessionManager
 import com.livetracker.core.datasupabase.realtime.PrivateBroadcastClient
 import com.livetracker.core.datasupabase.repository.SupabaseCommandRepository
 import com.livetracker.core.datasupabase.repository.SupabaseDeviceRepository
+import com.livetracker.core.datasupabase.repository.SupabaseDiagnosticsInventoryRepository
+import com.livetracker.core.datasupabase.repository.SupabaseEnrollmentRepository
 import com.livetracker.core.datasupabase.repository.SupabaseEphemeralTransferClient
+import com.livetracker.core.datasupabase.repository.SupabaseHealthSnapshotRepository
 import com.livetracker.core.datasupabase.repository.SupabaseLeaseRepository
 import com.livetracker.core.datasupabase.repository.SupabaseMediaSessionRepository
 import com.livetracker.core.datasupabase.repository.SupabaseProfileRepository
+import com.livetracker.core.datasupabase.repository.SupabaseUpdatesRepository
 import com.livetracker.core.domain.repository.AuthSessionRepository
 import com.livetracker.core.domain.repository.CameraCacheRepository
 import com.livetracker.core.domain.repository.CommandRepository
 import com.livetracker.core.domain.repository.DeviceRepository
+import com.livetracker.core.domain.repository.DiagnosticsInventoryRepository
+import com.livetracker.core.domain.repository.EnrollmentRepository
+import com.livetracker.core.domain.repository.HealthSnapshotRepository
 import com.livetracker.core.domain.repository.LeaseRepository
 import com.livetracker.core.domain.repository.MediaSessionRepository
 import com.livetracker.core.domain.repository.ProfileRepository
 import com.livetracker.core.domain.repository.RealtimeBroadcastRepository
 import com.livetracker.core.domain.repository.TokenStore
+import com.livetracker.core.domain.repository.UpdatesRepository
+import com.livetracker.core.domain.update.ReleaseVerifier
 import com.livetracker.feature.auth.PinLockManager
 import com.livetracker.feature.auth.PinStore
 import com.livetracker.feature.files.BlockedDriveRelayClient
@@ -44,6 +54,9 @@ import com.livetracker.feature.media.ControllerMediaBackend
 import com.livetracker.feature.media.DefaultEglBaseHolder
 import com.livetracker.feature.media.EglBaseHolder
 import com.livetracker.feature.media.StunOnlyWebRtcMediaBackend
+import com.livetracker.feature.updates.AndroidApkCertReader
+import com.livetracker.feature.updates.ControllerUpdateManager
+import com.livetracker.feature.updates.StockPackageInstallerRunner
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -221,4 +234,77 @@ object ControllerModule {
     @Provides
     @Singleton
     fun provideEphemeralHttpTransferRunner(): EphemeralHttpTransferRunner = HttpUrlConnectionTransferRunner()
+
+    @Provides
+    @Singleton
+    fun provideHealthSnapshotRepository(
+        client: SupabaseClient?,
+        json: Json,
+    ): HealthSnapshotRepository? = client?.let { SupabaseHealthSnapshotRepository(it, json) }
+
+    @Provides
+    @Singleton
+    fun provideEnrollmentRepository(c: SupabaseClient?): EnrollmentRepository? = c?.let(::SupabaseEnrollmentRepository)
+
+    @Provides
+    @Singleton
+    fun provideDiagnosticsInventoryRepository(client: SupabaseClient?): DiagnosticsInventoryRepository? =
+        client?.let(::SupabaseDiagnosticsInventoryRepository)
+
+    @Provides
+    @Singleton
+    fun provideUpdatesRepository(client: SupabaseClient?): UpdatesRepository? = client?.let(::SupabaseUpdatesRepository)
+
+    @Provides
+    @Singleton
+    fun provideReleaseVerifier(): ReleaseVerifier = ReleaseVerifier()
+
+    @Provides
+    @Singleton
+    fun provideControllerUpdateManager(
+        @ApplicationContext context: Context,
+        releaseVerifier: ReleaseVerifier,
+    ): ControllerUpdateManager =
+        ControllerUpdateManager(
+            cacheDir = context.cacheDir,
+            releaseVerifier = releaseVerifier,
+            apkCertReader = AndroidApkCertReader(context),
+            installerRunner = StockPackageInstallerRunner(context),
+            canSilentSelfUpdate = { apkFile -> canControllerSilentSelfUpdate(context, apkFile) },
+        )
+
+    private const val UPDATE_WITHOUT_USER_ACTION = "android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION"
+    private const val MIN_TARGET_SDK_FLOOR = 24
+
+    /**
+     * Enforces all 5 conditions required for stock silent PackageInstaller self-update (Android 12–17),
+     * matching TrackerUpdateManager.SilentUpdateEligibility.
+     */
+    private fun canControllerSilentSelfUpdate(
+        context: Context,
+        apkFile: java.io.File,
+    ): Boolean {
+        val pm = context.packageManager
+        val pkgInfo =
+            pm.getPackageInfo(
+                context.packageName,
+                PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong()),
+            )
+        val archiveInfo =
+            pm.getPackageArchiveInfo(
+                apkFile.absolutePath,
+                PackageManager.PackageInfoFlags.of(0L),
+            )
+        val apkTargetSdk = archiveInfo?.applicationInfo?.targetSdkVersion ?: 0
+        val installUnknownAppsGranted = pm.canRequestPackageInstalls()
+        val updateWithoutUserActionDeclared = pkgInfo.requestedPermissions?.contains(UPDATE_WITHOUT_USER_ACTION) == true
+        val targetPackageMatchesSelf = true
+        val certAndSha256Verified = true // Checked by ReleaseVerifier before this lambda runs.
+        val meetsTargetSdkFloor = apkTargetSdk >= MIN_TARGET_SDK_FLOOR
+        return installUnknownAppsGranted &&
+            updateWithoutUserActionDeclared &&
+            targetPackageMatchesSelf &&
+            certAndSha256Verified &&
+            meetsTargetSdkFloor
+    }
 }

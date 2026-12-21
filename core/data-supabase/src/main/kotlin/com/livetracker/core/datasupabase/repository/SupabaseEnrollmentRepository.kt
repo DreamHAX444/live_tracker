@@ -5,13 +5,16 @@ import com.livetracker.core.common.AppResult
 import com.livetracker.core.datasupabase.dto.ApproveEnrollmentRequestDto
 import com.livetracker.core.datasupabase.dto.BasicRpcResponseDto
 import com.livetracker.core.datasupabase.dto.CloseEnrollmentWindowRequestDto
+import com.livetracker.core.datasupabase.dto.EnrollmentRequestRowDto
 import com.livetracker.core.datasupabase.dto.EnrollmentResponseDto
+import com.livetracker.core.datasupabase.dto.EnrollmentWindowRowDto
 import com.livetracker.core.datasupabase.dto.OpenEnrollmentWindowRequestDto
 import com.livetracker.core.datasupabase.dto.OpenEnrollmentWindowResponseDto
 import com.livetracker.core.datasupabase.dto.RejectEnrollmentRequestDto
 import com.livetracker.core.datasupabase.dto.RequestEnrollmentRequestDto
 import com.livetracker.core.datasupabase.mapDomainErrorCode
 import com.livetracker.core.datasupabase.safeSupabaseCall
+import com.livetracker.core.domain.model.EnrollmentRequest
 import com.livetracker.core.domain.model.EnrollmentRequestResult
 import com.livetracker.core.domain.model.EnrollmentStatus
 import com.livetracker.core.domain.model.EnrollmentStatusResult
@@ -19,11 +22,57 @@ import com.livetracker.core.domain.model.EnrollmentWindow
 import com.livetracker.core.domain.repository.EnrollmentRepository
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.postgrest.postgrest
+import io.github.jan.supabase.postgrest.query.Order
 import io.github.jan.supabase.postgrest.rpc
 
+@Suppress("TooManyFunctions")
 class SupabaseEnrollmentRepository(
     private val client: SupabaseClient,
 ) : EnrollmentRepository {
+    override suspend fun listWindows(): AppResult<List<EnrollmentWindow>> =
+        safeSupabaseCall {
+            client.postgrest["enrollment_windows"]
+                .select {
+                    order("opened_at", Order.DESCENDING)
+                }.decodeList<EnrollmentWindowRowDto>()
+                .map { dto ->
+                    EnrollmentWindow(
+                        id = dto.id,
+                        openedBy = dto.openedBy,
+                        openedAtIso = dto.openedAt,
+                        expiresAtIso = dto.expiresAt,
+                        closedAtIso = dto.closedAt,
+                        maxDevices = dto.maxDevices,
+                        approvedCount = dto.approvedCount,
+                    )
+                }
+        }
+
+    override suspend fun listRequests(): AppResult<List<EnrollmentRequest>> =
+        safeSupabaseCall {
+            client.postgrest["enrollment_requests"]
+                .select {
+                    order("created_at", Order.DESCENDING)
+                }.decodeList<EnrollmentRequestRowDto>()
+                .map { dto ->
+                    EnrollmentRequest(
+                        id = dto.id,
+                        windowId = dto.windowId,
+                        authUserId = dto.authUserId,
+                        pubkeySha256 = dto.pubkeySha256,
+                        manufacturer = dto.manufacturer,
+                        model = dto.model,
+                        osVersion = dto.osVersion,
+                        appVersionCode = dto.appVersionCode,
+                        status = parseStatus(dto.status),
+                        deviceId = dto.deviceId,
+                        createdAtIso = dto.createdAt,
+                        resolvedAtIso = dto.resolvedAt,
+                        resolvedBy = dto.resolvedBy,
+                    )
+                }
+        }
+
     override suspend fun openWindow(
         durationSeconds: Int,
         maxDevices: Int,

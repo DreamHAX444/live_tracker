@@ -1,0 +1,306 @@
+package com.livetracker.feature.diagnostics
+
+import com.livetracker.core.common.AppError
+import com.livetracker.core.common.AppResult
+import com.livetracker.core.domain.diagnostics.ProbeType
+import com.livetracker.core.domain.model.CommandType
+import com.livetracker.core.domain.model.ControllerInstallation
+import com.livetracker.core.domain.model.Device
+import com.livetracker.core.domain.model.DeviceCommand
+import com.livetracker.core.domain.model.EnrollmentRequest
+import com.livetracker.core.domain.model.EnrollmentRequestResult
+import com.livetracker.core.domain.model.EnrollmentStatusResult
+import com.livetracker.core.domain.model.EnrollmentWindow
+import com.livetracker.core.domain.model.MediaSession
+import com.livetracker.core.domain.model.MediaSessionStatus
+import com.livetracker.core.domain.model.MediaSessionType
+import com.livetracker.core.domain.repository.CommandRepository
+import com.livetracker.core.domain.repository.DeviceRepository
+import com.livetracker.core.domain.repository.DiagnosticsInventoryRepository
+import com.livetracker.core.domain.repository.EnrollmentRepository
+import com.livetracker.core.domain.repository.MediaSessionRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class DiagnosticsViewModelTest {
+    private val dispatcher = StandardTestDispatcher()
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(dispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `non-owner cannot load diagnostics`() =
+        runTest {
+            var queried = false
+            val vm =
+                DiagnosticsViewModel(
+                    deviceRepository =
+                        object : DeviceRepository {
+                            override suspend fun listDevices(): AppResult<List<Device>> {
+                                queried = true
+                                return AppResult.Success(emptyList())
+                            }
+
+                            @Suppress("MaxLineLength")
+                            override suspend fun getDevice(deviceId: String): AppResult<Device?> = AppResult.Success(null)
+
+                            override suspend fun updatePosture(
+                                manufacturer: String?,
+                                model: String?,
+                                osVersion: String?,
+                                appVersionCode: Int?,
+                            ): AppResult<Unit> = AppResult.Success(Unit)
+                        },
+                    healthSnapshotRepository = null,
+                    commandRepository = null,
+                    mediaSessionRepository = null,
+                    inventoryRepository = null,
+                    enrollmentRepository = null,
+                )
+
+            vm.bindRoleAndLoad(isOwner = false)
+            advanceUntilIdle()
+            assertFalse(vm.state.value.isOwner)
+            assertFalse(queried)
+            assertTrue(
+                vm.state.value.errorMessage
+                    ?.contains("owner-only") == true,
+            )
+        }
+
+    @Test
+    fun `owner can run all 5 probes with non-blank results and preempt viewer on owner join`() =
+        runTest {
+            val ended = mutableListOf<Pair<String, String>>()
+            val revoked = mutableListOf<String>()
+            val vm =
+                DiagnosticsViewModel(
+                    deviceRepository = fakeDeviceRepo(),
+                    healthSnapshotRepository = null,
+                    commandRepository = fakeCommandRepo(),
+                    mediaSessionRepository = fakeMediaRepo(ended),
+                    inventoryRepository = fakeInventoryRepo(revoked),
+                    enrollmentRepository = fakeEnrollmentRepo(),
+                )
+
+            vm.bindRoleAndLoad(isOwner = true)
+            advanceUntilIdle()
+
+            for (probe in ProbeType.entries) {
+                vm.runProbe("dev-1", probe)
+                advanceUntilIdle()
+                val res = vm.state.value.probeResults[probe]
+                assertTrue("Probe $probe must produce non-blank headline", res?.headline?.isNotBlank() == true)
+                assertTrue("Probe $probe must produce non-blank detail", res?.detail?.isNotBlank() == true)
+            }
+
+            var joined = false
+            vm.ownerJoinVideo("dev-1", ownerUserId = "owner-1") { joined = true }
+            advanceUntilIdle()
+            assertTrue(joined)
+            assertEquals(listOf("s-user" to "owner_preempted"), ended)
+
+            vm.revokeInstallation("ci-1")
+            advanceUntilIdle()
+            assertEquals(listOf("ci-1"), revoked)
+        }
+
+    @Test
+    fun `secondary repository failures are surfaced in errorMessage`() =
+        runTest {
+            val failInventory =
+                object : DiagnosticsInventoryRepository {
+                    override suspend fun listInstallations(): AppResult<List<ControllerInstallation>> =
+                        AppResult.Failure(AppError.Network())
+
+                    @Suppress("MaxLineLength")
+                    override suspend fun revokeInstallation(controllerId: String): AppResult<Unit> = AppResult.Success(Unit)
+                }
+            val vm =
+                DiagnosticsViewModel(
+                    deviceRepository = fakeDeviceRepo(),
+                    healthSnapshotRepository = null,
+                    commandRepository = null,
+                    mediaSessionRepository = null,
+                    inventoryRepository = failInventory,
+                    enrollmentRepository = null,
+                )
+
+            vm.bindRoleAndLoad(isOwner = true)
+            advanceUntilIdle()
+            assertTrue(
+                vm.state.value.errorMessage
+                    ?.contains("Installations:") == true,
+            )
+        }
+
+    private fun fakeDeviceRepo() =
+        object : DeviceRepository {
+            override suspend fun listDevices(): AppResult<List<Device>> =
+                AppResult.Success(
+                    listOf(
+                        Device(
+                            id = "dev-1",
+                            ownerUserId = "owner-1",
+                            authUserId = "anon-1",
+                            label = "Tracker One",
+                            manufacturer = "Google",
+                            model = "Pixel 6 Pro",
+                        ),
+                    ),
+                )
+
+            override suspend fun getDevice(deviceId: String): AppResult<Device?> = AppResult.Success(null)
+
+            override suspend fun updatePosture(
+                manufacturer: String?,
+                model: String?,
+                osVersion: String?,
+                appVersionCode: Int?,
+            ): AppResult<Unit> = AppResult.Success(Unit)
+        }
+
+    private fun fakeCommandRepo() =
+        object : CommandRepository {
+            override suspend fun issueCommand(
+                deviceId: String,
+                commandType: CommandType,
+                payloadJson: String,
+            ): AppResult<DeviceCommand> =
+                AppResult.Success(
+                    DeviceCommand(
+                        id = "cmd-12345678",
+                        deviceId = deviceId,
+                        issuedBy = "owner-1",
+                        commandType = commandType,
+                        collapseKey = commandType.collapseKey,
+                        payloadJson = payloadJson,
+                        state = com.livetracker.core.domain.model.CommandState.PENDING,
+                        stateSeq = 1L,
+                        createdAtIso = "2026-12-21T03:00:00Z",
+                        expiresAtIso = "2026-12-21T03:01:00Z",
+                    ),
+                )
+
+            @Suppress("MaxLineLength")
+            override suspend fun listPendingForDevice(deviceId: String): AppResult<List<DeviceCommand>> = AppResult.Success(emptyList())
+        }
+
+    private fun fakeMediaRepo(ended: MutableList<Pair<String, String>>) =
+        object : MediaSessionRepository {
+            override suspend fun startSession(
+                deviceId: String,
+                controllerId: String,
+                sessionType: MediaSessionType,
+            ): AppResult<MediaSession> = error("unused")
+
+            override suspend fun renewSession(sessionId: String): AppResult<MediaSession> = error("unused")
+
+            override suspend fun endSession(
+                sessionId: String,
+                endReason: String,
+            ): AppResult<Unit> {
+                ended += sessionId to endReason
+                return AppResult.Success(Unit)
+            }
+
+            override suspend fun listActiveForDevice(deviceId: String): AppResult<List<MediaSession>> =
+                AppResult.Success(
+                    listOf(
+                        MediaSession(
+                            id = "s-owner",
+                            deviceId = deviceId,
+                            startedBy = "owner-1",
+                            startedByRole = "owner",
+                            sessionType = MediaSessionType.VIDEO,
+                            status = MediaSessionStatus.ACTIVE,
+                            lastSeenAtIso = "2026-12-21T03:00:00Z",
+                            leaseExpiresAtIso = "2026-12-21T03:01:00Z",
+                        ),
+                        MediaSession(
+                            id = "s-user",
+                            deviceId = deviceId,
+                            startedBy = "user-2",
+                            startedByRole = "user",
+                            sessionType = MediaSessionType.VIDEO,
+                            status = MediaSessionStatus.ACTIVE,
+                            lastSeenAtIso = "2026-12-21T02:59:00Z",
+                            leaseExpiresAtIso = "2026-12-21T03:01:00Z",
+                        ),
+                    ),
+                )
+        }
+
+    private fun fakeInventoryRepo(revoked: MutableList<String>) =
+        object : DiagnosticsInventoryRepository {
+            override suspend fun listInstallations(): AppResult<List<ControllerInstallation>> =
+                AppResult.Success(
+                    listOf(ControllerInstallation(id = "ci-1", userId = "owner-1", deviceModel = "Pixel 6 Pro")),
+                )
+
+            override suspend fun revokeInstallation(controllerId: String): AppResult<Unit> {
+                revoked += controllerId
+                return AppResult.Success(Unit)
+            }
+        }
+
+    private fun fakeEnrollmentRepo() =
+        object : EnrollmentRepository {
+            override suspend fun listWindows(): AppResult<List<EnrollmentWindow>> = AppResult.Success(emptyList())
+
+            override suspend fun listRequests(): AppResult<List<EnrollmentRequest>> = AppResult.Success(emptyList())
+
+            override suspend fun openWindow(
+                durationSeconds: Int,
+                maxDevices: Int,
+            ): AppResult<EnrollmentWindow> =
+                AppResult.Success(
+                    EnrollmentWindow(
+                        id = "win-1",
+                        openedAtIso = "2026-12-21T03:00:00Z",
+                        expiresAtIso = "2026-12-21T03:10:00Z",
+                        maxDevices = maxDevices,
+                        approvedCount = 0,
+                    ),
+                )
+
+            override suspend fun closeWindow(windowId: String): AppResult<Unit> = AppResult.Success(Unit)
+
+            override suspend fun requestEnrollment(
+                pubkeySha256: String,
+                manufacturer: String?,
+                model: String?,
+                osVersion: String?,
+                appVersionCode: Int?,
+            ): AppResult<EnrollmentRequestResult> = error("unused")
+
+            override suspend fun getMyStatus(): AppResult<EnrollmentStatusResult> = error("unused")
+
+            override suspend fun approveRequest(
+                requestId: String,
+                label: String,
+                rebindDeviceId: String?,
+            ): AppResult<String> = AppResult.Success("dev-new")
+
+            override suspend fun rejectRequest(requestId: String): AppResult<Unit> = AppResult.Success(Unit)
+        }
+}

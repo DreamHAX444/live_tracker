@@ -4,6 +4,7 @@ plugins {
     alias(libs.plugins.trace.android.application)
     alias(libs.plugins.trace.android.compose)
     alias(libs.plugins.trace.hilt)
+    alias(libs.plugins.google.services)
 }
 
 val localProperties =
@@ -31,6 +32,7 @@ android {
         applicationId = "com.livetracker.controller"
         versionCode = 1
         versionName = "0.1.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "SUPABASE_URL", localPropAsBuildConfigString("SUPABASE_URL"))
         buildConfigField(
             "String",
@@ -56,6 +58,8 @@ dependencies {
     implementation(project(":feature:map"))
     implementation(project(":feature:media"))
     implementation(project(":feature:files"))
+    implementation(project(":feature:diagnostics"))
+    implementation(project(":feature:updates"))
 
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
@@ -68,4 +72,7 @@ dependencies {
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     implementation(libs.androidx.hilt.navigation.compose)
+
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.ext.junit)
 }

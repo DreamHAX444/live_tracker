@@ -119,7 +119,7 @@ class TrackerUpdateManager(
         return when (certResult) {
             is AppResult.Failure -> certResult
             is AppResult.Success -> {
-                val computedSha256 = ReleaseVerifier.sha256Hex(apkFile.readBytes())
+                val computedSha256 = ReleaseVerifier.sha256Hex(apkFile)
                 val verification =
                     releaseVerifier.verifyDigests(
                         release = release,
@@ -158,6 +158,8 @@ class TrackerUpdateManager(
         return commitPackageInstallerSession(apkFile, tier, deviceId, releaseId, callbackAction)
     }
 
+    // Note: Intentionally duplicated with feature/updates StockPackageInstallerRunner (no shared Android
+    // updater module exists between app-tracker and feature/updates); planned future extraction.
     private suspend fun commitPackageInstallerSession(
         apkFile: File,
         tier: InstallTier,

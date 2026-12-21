@@ -2,6 +2,7 @@ import java.util.Properties
 
 plugins {
     alias(libs.plugins.trace.android.application)
+    alias(libs.plugins.google.services)
 }
 
 val localProperties =

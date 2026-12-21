@@ -26,6 +26,8 @@ import com.livetracker.feature.auth.AuthGateHost
 import com.livetracker.feature.auth.AuthViewModel
 import com.livetracker.feature.auth.BiometricUnlockHelper
 import com.livetracker.feature.auth.GoogleCredentialSignIn
+import com.livetracker.feature.diagnostics.DiagnosticsScreen
+import com.livetracker.feature.diagnostics.DiagnosticsViewModel
 import com.livetracker.feature.files.FilesScreen
 import com.livetracker.feature.files.FilesViewModel
 import com.livetracker.feature.files.LocalMediaStoreBrowser
@@ -33,6 +35,8 @@ import com.livetracker.feature.map.MapShellHost
 import com.livetracker.feature.map.MapViewModel
 import com.livetracker.feature.media.MediaScreen
 import com.livetracker.feature.media.MediaViewModel
+import com.livetracker.feature.updates.UpdatesScreen
+import com.livetracker.feature.updates.UpdatesViewModel
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
 
@@ -199,6 +203,46 @@ private fun UnlockedMapRoute(profile: com.livetracker.core.domain.model.UserProf
                 onRemoteDelete = filesViewModel::requestRemoteDelete,
                 onLoadMore = { loadPage(filesState.offset) },
                 onRetry = { loadPage(0) },
+                onBack = onBack,
+            )
+        },
+        diagnosticsRouteContent = { onOpenMedia, onBack ->
+            val diagViewModel: DiagnosticsViewModel = hiltViewModel()
+            val diagState by diagViewModel.state.collectAsState()
+            LaunchedEffect(profile.id, profile.role) {
+                diagViewModel.bindRoleAndLoad(isOwner = profile.role == UserRole.OWNER)
+            }
+            DiagnosticsScreen(
+                state = diagState,
+                onSelectDevice = diagViewModel::selectDevice,
+                onRefresh = diagViewModel::loadAll,
+                onRunProbe = diagViewModel::runProbe,
+                onRevokeInstallation = diagViewModel::revokeInstallation,
+                onOwnerJoinVideo = { deviceId ->
+                    diagViewModel.ownerJoinVideo(deviceId = deviceId, ownerUserId = profile.id) {
+                        onOpenMedia(deviceId)
+                    }
+                },
+                onOpenEnrollmentWindow = { diagViewModel.openEnrollmentWindow() },
+                onCloseEnrollmentWindow = diagViewModel::closeEnrollmentWindow,
+                onApproveRequest = diagViewModel::approveEnrollmentRequest,
+                onRejectRequest = diagViewModel::rejectEnrollmentRequest,
+                onDismissBanner = diagViewModel::dismissBanner,
+                onBack = onBack,
+            )
+        },
+        updatesRouteContent = { onBack ->
+            val updatesViewModel: UpdatesViewModel = hiltViewModel()
+            val updatesState by updatesViewModel.state.collectAsState()
+            LaunchedEffect(profile.id, profile.role) {
+                updatesViewModel.bindRoleAndLoad(isOwner = profile.role == UserRole.OWNER)
+            }
+            UpdatesScreen(
+                state = updatesState,
+                onRefresh = updatesViewModel::load,
+                onInstallControllerRelease = updatesViewModel::installControllerRelease,
+                onSendTrackerUpdate = updatesViewModel::sendTrackerUpdate,
+                onDismissBanner = updatesViewModel::dismissBanner,
                 onBack = onBack,
             )
         },
