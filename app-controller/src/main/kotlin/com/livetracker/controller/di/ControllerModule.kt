@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import com.google.crypto.tink.Aead
 import com.livetracker.controller.BuildConfig
+import com.livetracker.controller.siren.ControllerSirenSoundEngine
 import com.livetracker.core.common.Clock
 import com.livetracker.core.common.SystemClock
 import com.livetracker.core.datalocal.crypto.EncryptedPreviewStore
@@ -37,6 +38,8 @@ import com.livetracker.core.domain.repository.ProfileRepository
 import com.livetracker.core.domain.repository.RealtimeBroadcastRepository
 import com.livetracker.core.domain.repository.TokenStore
 import com.livetracker.core.domain.repository.UpdatesRepository
+import com.livetracker.core.domain.policy.LocationOffSirenDetector
+import com.livetracker.core.domain.policy.SirenSoundEngine
 import com.livetracker.core.domain.update.ReleaseVerifier
 import com.livetracker.feature.auth.ControllerPushTokenRegistrar
 import com.livetracker.feature.auth.PinLockManager
@@ -267,6 +270,31 @@ object ControllerModule {
 
     @Provides
     @Singleton
+    fun provideLocationOffSirenDetector(): LocationOffSirenDetector = LocationOffSirenDetector()
+
+    @Provides
+    @Singleton
+    fun provideSirenSoundEngine(
+        @ApplicationContext context: Context,
+    ): SirenSoundEngine = ControllerSirenSoundEngine(context)
+
+    @Provides
+    @Singleton
+    fun provideSirenServices(
+        broadcastRepository: RealtimeBroadcastRepository?,
+        sirenDetector: LocationOffSirenDetector,
+        settingsStore: ControllerSettingsStore,
+        json: Json,
+    ): ControllerSirenServices =
+        ControllerSirenServices(
+            broadcastRepository = broadcastRepository,
+            sirenDetector = sirenDetector,
+            settingsStore = settingsStore,
+            json = json,
+        )
+
+    @Provides
+    @Singleton
     fun provideControllerUpdateManager(
         @ApplicationContext context: Context,
         releaseVerifier: ReleaseVerifier,
@@ -332,4 +360,11 @@ class ControllerWakeServices(
     val commandRepository: CommandRepository?,
     val leaseRepository: LeaseRepository?,
     val deviceRepository: DeviceRepository?,
+)
+
+class ControllerSirenServices(
+    val broadcastRepository: RealtimeBroadcastRepository?,
+    val sirenDetector: LocationOffSirenDetector,
+    val settingsStore: ControllerSettingsStore,
+    val json: Json,
 )

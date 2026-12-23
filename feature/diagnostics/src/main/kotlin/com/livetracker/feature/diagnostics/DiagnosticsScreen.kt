@@ -70,6 +70,8 @@ fun DiagnosticsScreen(
     onDeleteDevice: (deviceId: String) -> Unit,
     onDismissBanner: () -> Unit,
     onBack: () -> Unit,
+    onTestSiren: () -> Unit = {},
+    onStopTestSiren: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Surface(modifier = modifier.fillMaxSize().safeDrawingPadding()) {
@@ -214,6 +216,51 @@ fun DiagnosticsScreen(
                     installations = state.installations,
                     onRevoke = onRevokeInstallation,
                 )
+            }
+
+            item {
+                TestSirenSection(
+                    onTestSiren = onTestSiren,
+                    onStopTestSiren = onStopTestSiren,
+                )
+            }
+        }
+    }
+}
+
+@Suppress("FunctionNaming")
+@Composable
+private fun TestSirenSection(
+    onTestSiren: () -> Unit,
+    onStopTestSiren: () -> Unit,
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(TraceTokens.SpaceMd),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("Location-Off Siren", style = MaterialTheme.typography.titleSmall)
+            Text(
+                "Plays the exact siren sound for 3 s through the same player without touching location.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = onTestSiren,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                ) {
+                    Text("Test siren")
+                }
+                OutlinedButton(
+                    onClick = onStopTestSiren,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Stop")
+                }
             }
         }
     }

@@ -213,6 +213,8 @@ internal fun ProfileScreen(
     uiState: UserSettingsUiState,
     sections: List<SettingsSectionEntry>,
     themeMode: AppThemeMode,
+    sirenEnabled: Boolean = true,
+    onToggleSirenEnabled: (Boolean) -> Unit = {},
     onOpenTheme: () -> Unit,
     onOpenUpdatesSummary: () -> Unit,
     onOpenDiagnostics: () -> Unit,
@@ -366,6 +368,38 @@ internal fun ProfileScreen(
                                 trailingText = themeMode.displayName,
                                 onClick = onOpenTheme,
                             )
+                        "siren" ->
+                            Row(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = SettingsTokens.SpaceLg, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = entry.title,
+                                        color = colors.textPrimary,
+                                        style = SettingsTokens.BodyMedium,
+                                    )
+                                    Text(
+                                        text = "Sound alarm if location turns off mid-wake",
+                                        color = colors.textSecondary,
+                                        style = SettingsTokens.BodySmall,
+                                    )
+                                }
+                                Switch(
+                                    checked = sirenEnabled,
+                                    onCheckedChange = onToggleSirenEnabled,
+                                    colors =
+                                        SwitchDefaults.colors(
+                                            checkedThumbColor = colors.onAccent,
+                                            checkedTrackColor = colors.accent,
+                                            uncheckedThumbColor = colors.textTertiary,
+                                            uncheckedTrackColor = colors.surfaceElevated,
+                                        ),
+                                )
+                            }
                         "updates" ->
                             SettingsActionRow(
                                 label = entry.title,

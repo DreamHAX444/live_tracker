@@ -123,6 +123,7 @@ class UserSettingsViewModel
         val sections: List<SettingsSectionEntry> =
             listOf(
                 SettingsSectionEntry(id = "theme", title = "Theme"),
+                SettingsSectionEntry(id = "siren", title = "Location-off siren"),
                 SettingsSectionEntry(id = "updates", title = "Check for Updates"),
                 SettingsSectionEntry(id = "diagnostics", title = "Diagnostics", ownerOnly = true),
                 SettingsSectionEntry(id = "logout", title = "Logout"),

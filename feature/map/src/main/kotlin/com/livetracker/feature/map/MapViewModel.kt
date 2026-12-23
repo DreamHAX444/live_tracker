@@ -20,6 +20,10 @@ import com.livetracker.core.domain.model.LeaseType
 import com.livetracker.core.domain.model.TrackerPowerState
 import com.livetracker.core.domain.model.UserProfile
 import com.livetracker.core.domain.policy.DeviceHealthResolver
+import com.livetracker.core.domain.policy.LocationOffSirenDetector
+import com.livetracker.core.domain.policy.SirenEvaluation
+import com.livetracker.core.domain.policy.SirenPlayRequest
+import com.livetracker.core.domain.policy.SirenSoundEngine
 import com.livetracker.core.domain.repository.CommandRepository
 import com.livetracker.core.domain.repository.DeviceRepository
 import com.livetracker.core.domain.repository.LeaseRepository
@@ -54,6 +58,8 @@ class MapViewModel
         private val json: Json,
         private val settingsStore: ControllerSettingsStore? = null,
         private val commandRepository: CommandRepository? = null,
+        private val sirenSoundEngine: SirenSoundEngine? = null,
+        private val sirenDetector: LocationOffSirenDetector = LocationOffSirenDetector(),
     ) : ViewModel() {
         private val logger: Logger = Logger.getLogger("MapViewModel")
         private val leaseController = LeaseSessionController()
@@ -287,10 +293,16 @@ class MapViewModel
         fun selectDevice(deviceId: String) {
             val previousId = leaseController.state.activeDeviceId
             val previousSeq = leaseController.state.leaseSeq
+            if (previousId != deviceId) {
+                sirenDetector.reset("device_switch")
+                sirenSoundEngine?.stop("device_switch")
+            }
             _state.update {
                 it.copy(
                     selectedDeviceId = deviceId,
                     leaseStatusMessage = null,
+                    sirenDryRunAlertDeviceId = if (previousId != deviceId) null else it.sirenDryRunAlertDeviceId,
+                    sirenDryRunAlertDeviceName = if (previousId != deviceId) null else it.sirenDryRunAlertDeviceName,
                 )
             }
             if (previousId != null && previousId != deviceId) {
@@ -336,8 +348,16 @@ class MapViewModel
 
         fun sleepDevice(deviceId: String) {
             val expectedSeq = leaseController.state.leaseSeq
+            sirenDetector.reset("sleep")
+            sirenSoundEngine?.stop("device_sleep")
             setPowerTransition(deviceId, PowerTransitionState.SLEEPING)
-            _state.update { it.copy(leaseStatusMessage = "Putting tracker to sleep… verifying…") }
+            _state.update {
+                it.copy(
+                    leaseStatusMessage = "Putting tracker to sleep… verifying…",
+                    sirenDryRunAlertDeviceId = if (it.sirenDryRunAlertDeviceId == deviceId) null else it.sirenDryRunAlertDeviceId,
+                    sirenDryRunAlertDeviceName = if (it.sirenDryRunAlertDeviceId == deviceId) null else it.sirenDryRunAlertDeviceName,
+                )
+            }
             leaseRenewJob?.cancel()
             leaseRenewJob = null
             viewModelScope.launch {
@@ -369,6 +389,9 @@ class MapViewModel
         }
 
         fun turnOnLocation(deviceId: String) {
+            if (_state.value.sirenDryRunAlertDeviceId == deviceId || sirenSoundEngine?.activeDeviceId == deviceId) {
+                dismissSirenAlert("turn_on_location_tapped")
+            }
             val repo = commandRepository
             if (repo == null) {
                 locationOnStates = locationOnStates + (deviceId to LocationOnActionState.FAILED)
@@ -514,6 +537,10 @@ class MapViewModel
         }
 
         fun onDeviceDeleted(deviceId: String) {
+            if (_state.value.sirenDryRunAlertDeviceId == deviceId || _state.value.selectedDeviceId == deviceId) {
+                sirenDetector.reset("device_deleted")
+                sirenSoundEngine?.stop("device_deleted")
+            }
             cachedDevices = cachedDevices.filterNot { it.id == deviceId }
             cachedPositions = cachedPositions - deviceId
             cachedRawFixes = cachedRawFixes - deviceId
@@ -614,6 +641,13 @@ class MapViewModel
             updateAndPersistSettings { it.copy(locationOffAlertsEnabled = enabled) }
         }
 
+        fun updateSirenEnabled(enabled: Boolean) {
+            updateAndPersistSettings { it.copy(sirenEnabled = enabled) }
+            if (!enabled && sirenSoundEngine?.isPlaying == true) {
+                sirenSoundEngine.stop("siren_disabled")
+            }
+        }
+
         fun setDeviceCardCollapsed(collapsed: Boolean) {
             updateAndPersistSettings { it.copy(isDeviceCardCollapsed = collapsed) }
         }
@@ -698,11 +732,15 @@ class MapViewModel
                     while (true) {
                         val now = clock.nowEpochMillis()
                         if (leaseController.isCeilingExceeded(now)) {
+                            sirenDetector.reset("wake_ceiling_15m")
+                            sirenSoundEngine?.stop("wake_ceiling_15m")
                             _state.update {
                                 it.copy(
                                     leaseActive = false,
                                     wakeRemainingMillis = 0L,
                                     leaseStatusMessage = "15-min wake ceiling reached — tracker returning to standby",
+                                    sirenDryRunAlertDeviceId = null,
+                                    sirenDryRunAlertDeviceName = null,
                                 )
                             }
                             releaseActiveLease(deviceId)
@@ -754,11 +792,15 @@ class MapViewModel
                 is AppResult.Success -> {
                     if (leaseController.state.activeDeviceId == deviceId) {
                         leaseController.onReleased()
+                        sirenDetector.reset("lease_released")
+                        sirenSoundEngine?.stop("lease_released")
                         _state.update {
                             it.copy(
                                 leaseActive = false,
                                 leaseExpiresAtIso = null,
                                 wakeRemainingMillis = null,
+                                sirenDryRunAlertDeviceId = null,
+                                sirenDryRunAlertDeviceName = null,
                             )
                         }
                     }
@@ -1147,6 +1189,89 @@ class MapViewModel
                 locationOnErrors = locationOnErrors - deviceId
             }
             rebuildDeviceItems()
+
+            // Phase 1 dry-run siren: evaluate the EXACT same telemetry event & timestamp
+            // (15 s freshness gate inside LocationOffSirenDetector, zero second detector/subscription).
+            val nowMs = clock.nowEpochMillis()
+            val item = _state.value.devices.firstOrNull { it.device.id == deviceId }
+            val isAwake = item?.isEffectivelyAwake == true
+            val hasLease = _state.value.leaseActive && _state.value.selectedDeviceId == deviceId
+            when (
+                val eval =
+                    sirenDetector.onTelemetryFlag(
+                        deviceId = deviceId,
+                        locationServicesOn = telemetry.locationEnabled,
+                        flagTimestampMs = ts,
+                        nowEpochMillis = nowMs,
+                        isAwake = isAwake,
+                        hasActiveLease = hasLease,
+                    )
+            ) {
+                is SirenEvaluation.WouldFire -> {
+                    val label = item?.device?.label ?: deviceId.take(8)
+                    val leaseId = leaseController.state.leaseSeq?.let { "$deviceId:$it" } ?: "none"
+                    if (sirenSoundEngine != null) {
+                        if (_state.value.settings.sirenEnabled) {
+                            sirenSoundEngine.start(
+                                SirenPlayRequest(
+                                    deviceId = deviceId,
+                                    deviceName = label,
+                                    flagTimestampMs = eval.flagTimestampMs,
+                                    flagAgeMs = eval.flagAgeMs,
+                                    leaseId = leaseId,
+                                ),
+                            )
+                        } else {
+                            logger.info("siren_suppressed device=$deviceId reason=siren_disabled")
+                        }
+                    } else {
+                        logger.warning(
+                            "siren_would_fire device=$deviceId flag_ts=${eval.flagTimestampMs} " +
+                                "flag_age_ms=${eval.flagAgeMs} lease_active=$hasLease rule=two_consecutive_fresh_off_ticks",
+                        )
+                    }
+                    _state.update {
+                        it.copy(
+                            sirenDryRunAlertDeviceId = deviceId,
+                            sirenDryRunAlertDeviceName = label,
+                        )
+                    }
+                }
+                is SirenEvaluation.Recovered -> {
+                    if (sirenSoundEngine != null) {
+                        sirenSoundEngine.stop("location_recovered_on")
+                    } else {
+                        logger.info("siren_stopped device=$deviceId reason=location_recovered_on")
+                    }
+                    _state.update {
+                        it.copy(
+                            sirenDryRunAlertDeviceId = if (it.sirenDryRunAlertDeviceId == deviceId) null else it.sirenDryRunAlertDeviceId,
+                            sirenDryRunAlertDeviceName = if (it.sirenDryRunAlertDeviceId == deviceId) null else it.sirenDryRunAlertDeviceName,
+                        )
+                    }
+                }
+                is SirenEvaluation.Suppressed -> {
+                    if (eval.reason != "duplicate_tick" && eval.reason != "unknown_flag") {
+                        logger.info("siren_suppressed device=$deviceId reason=${eval.reason}")
+                    }
+                }
+                SirenEvaluation.Armed -> Unit
+            }
+        }
+
+        fun dismissSirenAlert(reason: String = "user_stopped") {
+            val deviceId = _state.value.sirenDryRunAlertDeviceId ?: sirenSoundEngine?.activeDeviceId ?: return
+            if (sirenSoundEngine != null) {
+                sirenSoundEngine.stop(reason)
+            } else {
+                logger.info("siren_stopped device=$deviceId reason=$reason")
+            }
+            _state.update {
+                it.copy(
+                    sirenDryRunAlertDeviceId = null,
+                    sirenDryRunAlertDeviceName = null,
+                )
+            }
         }
 
         private fun rebuildDeviceItems() {
@@ -1215,6 +1340,7 @@ class MapViewModel
             periodicRefreshJob?.cancel()
             commandVerifyJob?.cancel()
             locationOnVerifyJob?.cancel()
+            sirenSoundEngine?.stop("viewmodel_cleared")
             super.onCleared()
         }
 

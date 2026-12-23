@@ -59,6 +59,7 @@ data class ControllerSettings(
     val mapStyle: MapStyleOption = MapStyleOption.OPEN_FREE_MAP_DARK,
     val distanceUnit: DistanceUnit = DistanceUnit.METRIC,
     val locationOffAlertsEnabled: Boolean = true,
+    val sirenEnabled: Boolean = true,
     val deviceLabelOverrides: Map<String, String> = emptyMap(),
     val isDeviceCardCollapsed: Boolean = false,
     val themeMode: AppThemeMode = AppThemeMode.DARK,
@@ -199,6 +200,8 @@ data class MapUiState(
     val nowEpochMillis: Long = 0L,
     val errorMessage: String? = null,
     val isLoadingDevices: Boolean = false,
+    val sirenDryRunAlertDeviceId: String? = null,
+    val sirenDryRunAlertDeviceName: String? = null,
 ) {
     val selectedDevice: MapDeviceItem?
         get() = devices.firstOrNull { it.device.id == selectedDeviceId }

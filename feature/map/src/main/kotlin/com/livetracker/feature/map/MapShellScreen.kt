@@ -274,6 +274,7 @@ private fun MapRouteContent(
                 },
                 onRetry = viewModel::refreshDevices,
                 onDismissError = viewModel::dismissError,
+                onDismissSirenAlert = viewModel::dismissSirenAlert,
                 onSelectDevice = viewModel::selectDevice,
                 onWakeDevice = viewModel::wakeDevice,
                 onSleepDevice = viewModel::sleepDevice,
@@ -289,6 +290,8 @@ private fun MapRouteContent(
                 uiState = settingsUiState,
                 sections = settingsViewModel.sections,
                 themeMode = state.settings.themeMode,
+                sirenEnabled = state.settings.sirenEnabled,
+                onToggleSirenEnabled = viewModel::updateSirenEnabled,
                 onOpenTheme = { viewModel.navigateTo(ControllerRoute.ThemeSettings) },
                 onOpenUpdatesSummary = {
                     viewModel.navigateTo(ControllerRoute.Updates)
@@ -414,6 +417,7 @@ private fun PersistentMapScreen(
     onOpenProfile: () -> Unit,
     onRetry: () -> Unit,
     onDismissError: () -> Unit,
+    onDismissSirenAlert: (String) -> Unit = {},
     onSelectDevice: (String) -> Unit,
     onWakeDevice: (String) -> Unit,
     onSleepDevice: (String) -> Unit,
@@ -560,6 +564,26 @@ private fun PersistentMapScreen(
                 ) {
                     state.errorMessage?.let { message ->
                         ErrorBanner(message = message, onRetry = onRetry, onDismiss = onDismissError)
+                    }
+                }
+                AnimatedVisibility(
+                    visible = state.sirenDryRunAlertDeviceId != null,
+                    enter = fadeIn(HomeMotion.enterTween(HomeMotion.DUR_SHORT_4, reducedMotion)),
+                    exit = fadeOut(HomeMotion.exitTween(HomeMotion.DUR_SHORT_4, reducedMotion)),
+                ) {
+                    val alertDevId = state.sirenDryRunAlertDeviceId
+                    val alertDevName = state.sirenDryRunAlertDeviceName ?: "Tracker"
+                    val canCmd = state.isOwner || alertDevId?.let { userPermissionsByDevice[it]?.canCommands } == true
+                    if (alertDevId != null) {
+                        SirenDryRunBanner(
+                            deviceName = alertDevName,
+                            canCommands = canCmd,
+                            onTurnOnLocation = {
+                                onDismissSirenAlert("turn_on_location_tapped")
+                                onTurnOnLocation(alertDevId)
+                            },
+                            onStop = { onDismissSirenAlert("user_stopped") },
+                        )
                     }
                 }
                 AnimatedVisibility(
@@ -714,6 +738,44 @@ private fun ErrorBanner(
         }
         TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = TraceTokens.MinTouchTarget)) {
             Text("Dismiss", color = LocalSettingsColors.current.textSecondary)
+        }
+    }
+}
+
+@Suppress("FunctionNaming")
+@Composable
+private fun SirenDryRunBanner(
+    deviceName: String,
+    canCommands: Boolean,
+    onTurnOnLocation: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val colors = LocalSettingsColors.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surfaceTranslucent,
+        border = BorderStroke(1.dp, colors.destructive.copy(alpha = 0.7f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Location turned off on $deviceName",
+                fontSize = 12.sp,
+                color = colors.textPrimary,
+                modifier = Modifier.weight(1f),
+            )
+            if (canCommands) {
+                TextButton(onClick = onTurnOnLocation, modifier = Modifier.heightIn(min = TraceTokens.MinTouchTarget)) {
+                    Text("Turn on", color = colors.accent, fontSize = 12.sp)
+                }
+            }
+            TextButton(onClick = onStop, modifier = Modifier.heightIn(min = TraceTokens.MinTouchTarget)) {
+                Text("Stop", color = colors.destructive, fontSize = 12.sp)
+            }
         }
     }
 }

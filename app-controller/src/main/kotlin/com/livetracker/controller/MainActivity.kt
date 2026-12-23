@@ -29,6 +29,9 @@ import com.livetracker.core.common.toUserMessage
 import com.livetracker.core.designsystem.theme.TraceTheme
 import com.livetracker.core.domain.media.MediaViewerMode
 import com.livetracker.core.domain.model.UserRole
+import com.livetracker.core.domain.policy.SirenPlayRequest
+import com.livetracker.core.domain.policy.SirenSoundEngine
+import com.livetracker.core.domain.policy.SirenVolumePolicy
 import com.livetracker.core.navigation.MediaRouteMode
 import com.livetracker.feature.auth.AuthGateHost
 import com.livetracker.feature.auth.AuthViewModel
@@ -63,6 +66,8 @@ class MainActivity : FragmentActivity() {
     @Inject lateinit var registrationServices: ControllerRegistrationServices
 
     @Inject lateinit var wakeCountdownController: WakeCountdownController
+
+    @Inject lateinit var sirenSoundEngine: SirenSoundEngine
 
     private val googleSignIn = GoogleCredentialSignIn()
 
@@ -115,6 +120,7 @@ class MainActivity : FragmentActivity() {
                             profile = unlocked.profile,
                             controllerId = controllerId,
                             wakeCountdownController = wakeCountdownController,
+                            sirenSoundEngine = sirenSoundEngine,
                             onThemeChanged = { mode ->
                                 val isLight = mode == com.livetracker.feature.map.AppThemeMode.LIGHT
                                 WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -212,6 +218,7 @@ private fun UnlockedMapRoute(
     profile: com.livetracker.core.domain.model.UserProfile,
     controllerId: String,
     wakeCountdownController: WakeCountdownController,
+    sirenSoundEngine: SirenSoundEngine,
     onThemeChanged: (com.livetracker.feature.map.AppThemeMode) -> Unit,
     onLogout: () -> Unit,
 ) {
@@ -342,6 +349,20 @@ private fun UnlockedMapRoute(
                 },
                 onDismissBanner = diagViewModel::dismissBanner,
                 onBack = onBack,
+                onTestSiren = {
+                    sirenSoundEngine.start(
+                        request =
+                            SirenPlayRequest(
+                                deviceId = "test-siren",
+                                deviceName = "Test Siren",
+                                flagTimestampMs = System.currentTimeMillis(),
+                                flagAgeMs = 0L,
+                                leaseId = "diagnostics_test",
+                            ),
+                        durationCapMs = SirenVolumePolicy.TEST_DURATION_MS,
+                    )
+                },
+                onStopTestSiren = { sirenSoundEngine.stop("diagnostics_test_stop") },
             )
         },
         updatesRouteContent = { onBack ->

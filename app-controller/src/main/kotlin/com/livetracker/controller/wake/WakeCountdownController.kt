@@ -10,6 +10,7 @@ import android.content.Intent
 import android.os.Build
 import android.util.Log
 import com.livetracker.controller.MainActivity
+import com.livetracker.controller.siren.ControllerSirenForegroundService
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -57,12 +58,14 @@ class WakeCountdownController
             postCountdownNotification(hold, progressPct = 100)
             scheduleExactAlarm(end, expiryPendingIntent())
             scheduleProgressAlarm(now, end)
+            ControllerSirenForegroundService.startMonitoring(context, deviceId, deviceName)
             Log.i(TAG, "Started 15m background wake hold for $deviceName ($deviceId), ends at $end")
         }
 
         fun onAppForegrounded() {
             cancelAlarms()
             notificationManager.cancel(NOTIFICATION_COUNTDOWN_ID)
+            ControllerSirenForegroundService.stopMonitoring(context)
             if (holdStore.read() != null) {
                 holdStore.clear()
                 Log.i(TAG, "Cleared background wake countdown notification on app foreground")

@@ -24,6 +24,7 @@ data class PersistedControllerSettings(
     val mapStyleName: String = MapStyleOption.OPEN_FREE_MAP_DARK.name,
     val distanceUnitName: String = DistanceUnit.METRIC.name,
     val locationOffAlertsEnabled: Boolean = true,
+    val sirenEnabled: Boolean = true,
     val deviceLabelOverrides: Map<String, String> = emptyMap(),
     val isDeviceCardCollapsed: Boolean = false,
     val themeModeName: String = AppThemeMode.DARK.name,
@@ -37,6 +38,7 @@ data class PersistedControllerSettings(
                 DistanceUnit.entries.firstOrNull { it.name == distanceUnitName }
                     ?: DistanceUnit.METRIC,
             locationOffAlertsEnabled = locationOffAlertsEnabled,
+            sirenEnabled = sirenEnabled,
             deviceLabelOverrides = deviceLabelOverrides,
             isDeviceCardCollapsed = isDeviceCardCollapsed,
             themeMode =
@@ -50,6 +52,7 @@ data class PersistedControllerSettings(
                 mapStyleName = settings.mapStyle.name,
                 distanceUnitName = settings.distanceUnit.name,
                 locationOffAlertsEnabled = settings.locationOffAlertsEnabled,
+                sirenEnabled = settings.sirenEnabled,
                 deviceLabelOverrides = settings.deviceLabelOverrides,
                 isDeviceCardCollapsed = settings.isDeviceCardCollapsed,
                 themeModeName = settings.themeMode.name,

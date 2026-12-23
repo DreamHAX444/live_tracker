@@ -5,10 +5,12 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import com.livetracker.controller.di.ControllerWakeServices
+import com.livetracker.controller.siren.ControllerSirenForegroundService
 import com.livetracker.core.common.AppResult
 import com.livetracker.core.domain.model.CommandType
 import com.livetracker.core.domain.model.LeaseType
 import com.livetracker.core.domain.model.TrackerPowerState
+import com.livetracker.core.domain.policy.SirenSoundEngine
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +34,8 @@ class WakeHoldAlarmReceiver : BroadcastReceiver() {
 
     @Inject lateinit var wakeServices: ControllerWakeServices
 
+    @Inject lateinit var sirenSoundEngine: SirenSoundEngine
+
     override fun onReceive(
         context: Context,
         intent: Intent?,
@@ -45,6 +49,8 @@ class WakeHoldAlarmReceiver : BroadcastReceiver() {
             WakeCountdownController.ACTION_SLEEP_NOW,
             -> {
                 val hold = holdStore.read() ?: return
+                sirenSoundEngine.stop("wake_hold_ended")
+                ControllerSirenForegroundService.stopMonitoring(context)
                 val pendingResult = goAsync()
                 val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
                 scope.launch {
