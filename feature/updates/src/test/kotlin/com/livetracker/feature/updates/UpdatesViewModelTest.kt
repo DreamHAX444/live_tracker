@@ -36,7 +36,7 @@ class UpdatesViewModelTest {
     }
 
     @Test
-    fun `non-owner cannot load updates`() =
+    fun `non-owner can self-update controller but cannot push tracker updates`() =
         runTest {
             var queried = false
             val vm =
@@ -47,14 +47,71 @@ class UpdatesViewModelTest {
                     updateManager = null,
                 )
 
-            vm.bindRoleAndLoad(isOwner = false)
+            vm.bindRoleAndLoad(
+                isOwner = false,
+                installedControllerVersionCode = 1,
+                installedControllerVersionName = "0.1.0",
+                isControllerDebugBuild = false,
+            )
             advanceUntilIdle()
             assertFalse(vm.state.value.isOwner)
-            assertFalse(queried)
-            assertTrue(
-                vm.state.value.errorMessage
-                    ?.contains("owner-only") == true,
+            assertTrue(vm.state.value.canSelfUpdate)
+            assertFalse(vm.canPushTrackerUpdate())
+            assertTrue(queried)
+            assertTrue(vm.state.value.errorMessage == null)
+
+            // Tracker push must be rejected for non-owner.
+            vm.sendTrackerUpdate(
+                deviceId = "dev-1",
+                release =
+                    AppRelease(
+                        id = "rel-2",
+                        appId = AppId.TRACKER,
+                        versionCode = 2,
+                        versionName = "0.1.1",
+                        apkUrl = "https://zuwvofltmhrbakpvovgv.supabase.co/storage/v1/object/public/app-releases/x/t.apk",
+                        sha256 = "a".repeat(64),
+                        signingCertSha256 = "b".repeat(64),
+                        manifestSignature = "c".repeat(64),
+                    ),
             )
+            advanceUntilIdle()
+            assertTrue(vm.state.value.errorMessage?.contains("owner", ignoreCase = true) == true)
+        }
+
+    @Test
+    fun `debug build blocks same-version controller update instead of attempting incompatible install`() =
+        runTest {
+            val vm =
+                UpdatesViewModel(
+                    updatesRepository = fakeUpdatesRepo(),
+                    deviceRepository = null,
+                    commandRepository = null,
+                    updateManager = null,
+                )
+            vm.bindRoleAndLoad(
+                isOwner = true,
+                installedControllerVersionCode = 1,
+                installedControllerVersionName = "0.1.0",
+                isControllerDebugBuild = true,
+            )
+            advanceUntilIdle()
+
+            vm.installControllerRelease(
+                AppRelease(
+                    id = "rel-c1",
+                    appId = AppId.CONTROLLER,
+                    versionCode = 1,
+                    versionName = "0.1.0",
+                    apkUrl = "https://zuwvofltmhrbakpvovgv.supabase.co/storage/v1/object/public/app-releases/x/c.apk",
+                    sha256 = "a".repeat(64),
+                    signingCertSha256 = "b".repeat(64),
+                    manifestSignature = "c".repeat(64),
+                ),
+            )
+            advanceUntilIdle()
+            assertTrue(vm.state.value.selfPhase == UpdateRowPhase.FAILED)
+            assertTrue(vm.state.value.selfError?.contains("Debug build", ignoreCase = true) == true)
         }
 
     @Test
@@ -74,6 +131,16 @@ class UpdatesViewModelTest {
                         osVersion: String?,
                         appVersionCode: Int?,
                     ): AppResult<Unit> = AppResult.Success(Unit)
+
+                    override suspend fun deleteDevice(deviceId: String): AppResult<Unit> = AppResult.Success(Unit)
+
+                    override suspend fun autoRegisterTracker(
+                        pubkeySha256: String,
+                        manufacturer: String?,
+                        model: String?,
+                        osVersion: String?,
+                        appVersionCode: Int?,
+                    ): AppResult<String> = AppResult.Success("dev-1")
                 }
             val vm =
                 UpdatesViewModel(

@@ -7,6 +7,7 @@ import com.livetracker.core.common.SystemClock
 import com.livetracker.core.domain.model.LocationPoint
 import com.livetracker.core.domain.model.TrackerPowerState
 import com.livetracker.core.domain.repository.RealtimeBroadcastRepository
+import com.livetracker.tracker.bg.telemetry.HeartbeatScheduler
 import org.json.JSONObject
 
 /**
@@ -37,6 +38,60 @@ class LiveLocationBroadcaster(
         }
 
     /**
+     * Broadcasts live non-coordinate telemetry (e.g. location_enabled OFF/ON, battery, network)
+     * immediately without ever sending fake/stale coordinates.
+     */
+    suspend fun publishTelemetryImmediate(
+        deviceId: String,
+        state: TrackerPowerState,
+        stateSeq: Long,
+        telemetry: HeartbeatScheduler.LiveTelemetrySnapshot,
+    ): AppResult<Unit> {
+        val payloadJson =
+            JSONObject()
+                .apply {
+                    putTelemetryFields(this, telemetry, state, stateSeq)
+                }.toString()
+        val result =
+            broadcastRepository.broadcast(
+                deviceId = deviceId,
+                event = EVENT_LIVE_TELEMETRY,
+                jsonPayload = payloadJson,
+            )
+        if (result is AppResult.Failure) {
+            Log.w(TAG, "Telemetry broadcast failed for $deviceId: ${result.error}")
+        }
+        return result
+    }
+
+    /**
+     * Broadcasts [point] plus complete live telemetry immediately on arrival (no rate gate) when in wake mode.
+     */
+    suspend fun publishImmediate(
+        deviceId: String,
+        point: LocationPoint,
+        state: TrackerPowerState,
+        stateSeq: Long,
+        telemetry: HeartbeatScheduler.LiveTelemetrySnapshot? = null,
+    ): AppResult<Unit> {
+        val payloadJson = buildPayloadJson(point = point, state = state, stateSeq = stateSeq, telemetry = telemetry)
+        val result =
+            broadcastRepository.broadcast(
+                deviceId = deviceId,
+                event = EVENT_LIVE_LOCATION,
+                jsonPayload = payloadJson,
+            )
+        if (result is AppResult.Failure) {
+            Log.w(
+                TAG,
+                "Immediate live broadcast failed on ${broadcastRepository.liveChannelName(deviceId)} " +
+                    "(seq=${point.seq}): ${result.error}",
+            )
+        }
+        return result
+    }
+
+    /**
      * Broadcasts [point] to `fleet:live:<deviceId>` if the adaptive rate window has elapsed.
      * Returns null when throttled; otherwise returns the underlying [AppResult].
      */
@@ -64,7 +119,7 @@ class LiveLocationBroadcaster(
             return null
         }
 
-        val payloadJson = buildPayloadJson(point = point, stateSeq = stateSeq)
+        val payloadJson = buildPayloadJson(point = point, state = state, stateSeq = stateSeq, telemetry = null)
         val result =
             broadcastRepository.broadcast(
                 deviceId = deviceId,
@@ -89,7 +144,9 @@ class LiveLocationBroadcaster(
 
     private fun buildPayloadJson(
         point: LocationPoint,
+        state: TrackerPowerState,
         stateSeq: Long,
+        telemetry: HeartbeatScheduler.LiveTelemetrySnapshot?,
     ): String =
         JSONObject()
             .apply {
@@ -102,13 +159,47 @@ class LiveLocationBroadcaster(
                 point.speedMps?.let { put("speed_mps", it.toDouble()) }
                 point.altitudeM?.let { put("altitude_m", it.toDouble()) }
                 point.provider?.let { put("provider", it) }
-                point.batteryPct?.let { put("battery_pct", it) }
-                put("state_seq", stateSeq)
+                (telemetry?.batteryPct ?: point.batteryPct)?.let { put("battery_pct", it) }
+                if (telemetry != null) {
+                    putTelemetryFields(this, telemetry, state, stateSeq)
+                } else {
+                    put("power_state", state.name)
+                    put("state_seq", stateSeq)
+                }
             }.toString()
+
+    private fun putTelemetryFields(
+        json: JSONObject,
+        telemetry: HeartbeatScheduler.LiveTelemetrySnapshot,
+        state: TrackerPowerState,
+        stateSeq: Long,
+    ) {
+        json.put("battery_pct", telemetry.batteryPct ?: JSONObject.NULL)
+        telemetry.isCharging?.let { json.put("is_charging", it) }
+        json.put("charge_source", telemetry.chargeSource)
+        json.put("wifi_enabled", telemetry.wifiEnabled)
+        json.put("wifi_connected", telemetry.wifiConnected)
+        telemetry.wifiSsid?.let { json.put("wifi_ssid", it) }
+        telemetry.bearer?.let { json.put("bearer", it.wireValue) }
+        telemetry.signalLevel?.let { json.put("signal_level", it) }
+        telemetry.signalDbm?.let { json.put("signal_dbm", it) }
+        json.put("location_enabled", telemetry.locationEnabled)
+        json.put("location_services_on", telemetry.locationEnabled)
+        json.put("bg_location_granted", telemetry.bgLocationGranted)
+        json.put("accessibility_enabled", telemetry.accessibilityEnabled)
+        telemetry.headingDeg?.let { json.put("heading_deg", it.toDouble()) }
+        telemetry.headingSource?.let { json.put("heading_source", it) }
+        if (telemetry.capturedAtEpochMs > 0L) {
+            json.put("telemetry_at_ms", telemetry.capturedAtEpochMs)
+        }
+        json.put("power_state", state.name)
+        json.put("state_seq", stateSeq)
+    }
 
     companion object {
         private const val TAG = "LiveLocationBroadcaster"
         const val EVENT_LIVE_LOCATION: String = "location"
+        const val EVENT_LIVE_TELEMETRY: String = "telemetry"
         const val FAST_INTERVAL_MILLIS: Long = 3_000L
         const val NORMAL_INTERVAL_MILLIS: Long = 15_000L
         const val SLEEP_RATE_LIMIT_MILLIS: Long = 60_000L

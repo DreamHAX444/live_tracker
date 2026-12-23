@@ -19,6 +19,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 
 private const val MAX_COMMAND_PAYLOAD_BYTES = 3_072
+private const val MAX_ERROR_CODE_LEN = 64
+private const val MAX_ERROR_DETAIL_LEN = 512
 
 class SupabaseCommandRepository(
     private val client: SupabaseClient,
@@ -85,6 +87,34 @@ class SupabaseCommandRepository(
                     }
                 }.decodeList<DeviceCommandRowDto>()
                 .map(::mapRow)
+        }
+
+    override suspend fun getCommand(commandId: String): AppResult<DeviceCommand?> =
+        safeSupabaseCall {
+            client.postgrest["device_commands"]
+                .select {
+                    filter { eq("id", commandId) }
+                }.decodeSingleOrNull<DeviceCommandRowDto>()
+                ?.let(::mapRow)
+        }
+
+    override suspend fun transitionCommandState(
+        commandId: String,
+        state: CommandState,
+        errorCode: String?,
+        errorDetail: String?,
+    ): AppResult<Unit> =
+        safeSupabaseCall {
+            client.postgrest["device_commands"]
+                .update(
+                    {
+                        set("state", state.name)
+                        if (errorCode != null) set("error_code", errorCode.take(MAX_ERROR_CODE_LEN))
+                        if (errorDetail != null) set("error_detail", errorDetail.take(MAX_ERROR_DETAIL_LEN))
+                    },
+                ) {
+                    filter { eq("id", commandId) }
+                }
         }
 
     private fun mapIssuedCommand(

@@ -10,11 +10,15 @@ import com.livetracker.core.domain.model.TrackerPowerState
 import com.livetracker.core.domain.policy.FcmWakePolicy
 import com.livetracker.tracker.TrackerApplication
 import com.livetracker.tracker.bg.BgGraph
+import com.livetracker.tracker.bg.FgsDecision
+import com.livetracker.tracker.bg.location.AwakeLocationForegroundService
 import com.livetracker.tracker.bg.telemetry.HeartbeatCheckInWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Data-only FCM HTTP v1 receiver for the headless tracker (B4).
@@ -66,9 +70,23 @@ class TraceFirebaseMessagingService : FirebaseMessagingService() {
         val collapseKey = FcmWakePolicy.parseCollapseKey(data[KEY_COLLAPSE_KEY] ?: message.collapseKey)
         if (collapseKey == null) {
             Log.w(TAG, "Ignoring FCM data message with unknown collapse_key")
+            recordLastFcm(
+                context = applicationContext,
+                key = data[KEY_COLLAPSE_KEY] ?: message.collapseKey ?: "UNKNOWN",
+                commandType = data[KEY_COMMAND_TYPE],
+                seq = data[KEY_STATE_SEQ]?.toLongOrNull() ?: -1L,
+                nowMs = bgGraph.clock.nowEpochMillis(),
+            )
             return
         }
 
+        recordLastFcm(
+            context = applicationContext,
+            key = collapseKey.wireValue,
+            commandType = data[KEY_COMMAND_TYPE],
+            seq = data[KEY_STATE_SEQ]?.toLongOrNull() ?: -1L,
+            nowMs = bgGraph.clock.nowEpochMillis(),
+        )
         handleCollapseKey(bgGraph, collapseKey, data)
     }
 
@@ -100,25 +118,60 @@ class TraceFirebaseMessagingService : FirebaseMessagingService() {
         collapseKey: CollapseKey,
         data: Map<String, String>,
     ) {
-        val seq = data[KEY_STATE_SEQ]?.toLongOrNull() ?: (bgGraph.stateMachine.snapshot.stateSeq + 1L)
+        val receiptMs = bgGraph.clock.nowEpochMillis()
+        // Prevent Android 14-16 from freezing :bg during the wake command HTTP round-trip.
+        if (collapseKey == CollapseKey.WAKE || collapseKey == CollapseKey.MEDIA) {
+            if (bgGraph.fgsController.evaluateLocationFgs(TrackerPowerState.AWAKE_LIVE) == FgsDecision.ALLOW_LOCATION_FGS) {
+                if (!AwakeLocationForegroundService.isRunning) {
+                    AwakeLocationForegroundService.start(applicationContext)
+                }
+            }
+        }
+        val deviceId = bgGraph.persistedEnrolledDeviceId()
+        var consumeOutcome = "SKIPPED_NO_DEVICE"
+        var consumeCount = -1
+        // Note: device_commands.state_seq comes from devices.command_seq, NOT devices.state_seq.
+        // Refresh JWT first so waking from frozen/idle never fails silently with 401.
+        if (!deviceId.isNullOrBlank()) {
+            val consumer = bgGraph.commandConsumer
+            if (consumer != null) {
+                val result =
+                    runBlocking {
+                        withTimeoutOrNull(COMMAND_EXEC_TIMEOUT_MS) {
+                            runCatching { bgGraph.authSessionManager?.refreshIfDue() }
+                                .onFailure { err -> Log.w(TAG, "Auth refresh before wake command failed: ${err.message}") }
+                            val first = consumer.consumePending(deviceId)
+                            if (first == 0 && (collapseKey == CollapseKey.WAKE || collapseKey == CollapseKey.CMD)) {
+                                // Single quick retry on transient Doze/network hiccup before falling back to WorkManager.
+                                kotlinx.coroutines.delay(RETRY_CONSUME_DELAY_MS)
+                                consumer.consumePending(deviceId)
+                            } else {
+                                first
+                            }
+                        }
+                    }
+                if (result == null) {
+                    consumeOutcome = "TIMEOUT_${COMMAND_EXEC_TIMEOUT_MS}MS"
+                    Log.w(TAG, "consumePending timed out after ${COMMAND_EXEC_TIMEOUT_MS}ms for $deviceId")
+                } else {
+                    consumeCount = result
+                    consumeOutcome = "HANDLED_$result"
+                }
+            } else {
+                consumeOutcome = "NO_CONSUMER"
+            }
+        }
+        val elapsedMs = (bgGraph.clock.nowEpochMillis() - receiptMs).coerceAtLeast(0L)
+        recordConsumeOutcome(applicationContext, consumeOutcome, consumeCount, elapsedMs, bgGraph.clock.nowEpochMillis())
+
         when (collapseKey) {
             CollapseKey.WAKE -> {
-                Log.i(TAG, "FCM wake received (stateSeq=$seq); zero notification posted")
-                bgGraph.stateMachine.transition(
-                    targetState = TrackerPowerState.AWAKE_LIVE,
-                    incomingSeq = seq,
-                    reason = "fcm_wake",
-                )
+                Log.i(TAG, "FCM wake received; pipeline trigger latency=${elapsedMs}ms (receipt_at=$receiptMs)")
                 HeartbeatCheckInWorker.enqueueOneTime(applicationContext)
             }
 
             CollapseKey.MEDIA -> {
-                Log.i(TAG, "FCM media wake received (stateSeq=$seq); zero notification posted")
-                bgGraph.stateMachine.transition(
-                    targetState = TrackerPowerState.MEDIA_ACTIVE,
-                    incomingSeq = seq,
-                    reason = "fcm_media",
-                )
+                Log.i(TAG, "FCM media wake received; zero notification posted")
             }
 
             CollapseKey.PROBE -> {
@@ -127,7 +180,8 @@ class TraceFirebaseMessagingService : FirebaseMessagingService() {
             }
 
             CollapseKey.CMD -> {
-                Log.i(TAG, "FCM cmd received (type=${data[KEY_COMMAND_TYPE]}); enqueuing check-in")
+                val cmdType = data[KEY_COMMAND_TYPE]
+                Log.i(TAG, "FCM cmd received (type=$cmdType); enqueuing check-in")
                 HeartbeatCheckInWorker.enqueueOneTime(applicationContext)
             }
         }
@@ -137,11 +191,55 @@ class TraceFirebaseMessagingService : FirebaseMessagingService() {
 
     companion object {
         private const val TAG = "TraceFcmService"
+        private const val COMMAND_EXEC_TIMEOUT_MS = 25_000L
+        private const val RETRY_CONSUME_DELAY_MS = 1_500L
         private const val PREFS_NAME = "trace_fcm_meta"
         private const val KEY_LAST_TOKEN_TS_MS = "last_token_registered_ms"
+        private const val KEY_LAST_FCM_KEY = "last_fcm_key"
+        private const val KEY_LAST_FCM_CMD = "last_fcm_cmd"
+        private const val KEY_LAST_FCM_SEQ = "last_fcm_seq"
+        private const val KEY_LAST_FCM_AT_MS = "last_fcm_at_ms"
+        private const val KEY_LAST_CONSUME_OUTCOME = "last_consume_outcome"
+        private const val KEY_LAST_CONSUME_COUNT = "last_consume_count"
+        private const val KEY_LAST_CONSUME_ELAPSED_MS = "last_consume_elapsed_ms"
+        private const val KEY_LAST_CONSUME_AT_MS = "last_consume_at_ms"
         private const val KEY_COLLAPSE_KEY = "collapse_key"
         private const val KEY_STATE_SEQ = "state_seq"
         private const val KEY_COMMAND_TYPE = "command_type"
+
+        fun recordConsumeOutcome(
+            context: Context,
+            outcome: String,
+            count: Int,
+            elapsedMs: Long,
+            nowMs: Long,
+        ) {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_LAST_CONSUME_OUTCOME, outcome)
+                .putInt(KEY_LAST_CONSUME_COUNT, count)
+                .putLong(KEY_LAST_CONSUME_ELAPSED_MS, elapsedMs)
+                .putLong(KEY_LAST_CONSUME_AT_MS, nowMs)
+                .apply()
+        }
+
+        fun recordLastFcm(
+            context: Context,
+            key: String,
+            commandType: String?,
+            seq: Long,
+            nowMs: Long,
+        ) {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_LAST_FCM_KEY, key)
+                .putString(KEY_LAST_FCM_CMD, commandType.orEmpty())
+                .putLong(KEY_LAST_FCM_SEQ, seq)
+                .putLong(KEY_LAST_FCM_AT_MS, nowMs)
+                .apply()
+        }
 
         fun lastTokenRegisteredEpochMs(context: Context): Long =
             context.applicationContext

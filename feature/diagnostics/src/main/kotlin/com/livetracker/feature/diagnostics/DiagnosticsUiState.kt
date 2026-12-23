@@ -5,9 +5,8 @@ import com.livetracker.core.domain.diagnostics.ProbeResult
 import com.livetracker.core.domain.diagnostics.ProbeType
 import com.livetracker.core.domain.model.ControllerInstallation
 import com.livetracker.core.domain.model.Device
+import com.livetracker.core.domain.model.DeviceCommand
 import com.livetracker.core.domain.model.DeviceHealthSnapshot
-import com.livetracker.core.domain.model.EnrollmentRequest
-import com.livetracker.core.domain.model.EnrollmentWindow
 import com.livetracker.core.domain.model.MediaSession
 import com.livetracker.core.domain.policy.OemPosturePolicy
 
@@ -17,18 +16,18 @@ data class DeviceDiagnosticsCard(
     val forensics: ParsedForensicsSummary,
     val oemPosture: OemPosturePolicy.OemPosture,
     val activeSessions: List<MediaSession>,
+    val pendingCommands: List<DeviceCommand> = emptyList(),
 )
 
 data class DiagnosticsUiState(
     val isOwner: Boolean = false,
     val isLoading: Boolean = false,
+    val deletingDeviceId: String? = null,
     val selectedDeviceId: String? = null,
     val deviceCards: List<DeviceDiagnosticsCard> = emptyList(),
     val probeResults: Map<ProbeType, ProbeResult> = emptyMap(),
     val runningProbe: ProbeType? = null,
     val installations: List<ControllerInstallation> = emptyList(),
-    val openEnrollmentWindow: EnrollmentWindow? = null,
-    val enrollmentRequests: List<EnrollmentRequest> = emptyList(),
     val statusMessage: String? = null,
     val errorMessage: String? = null,
 ) {

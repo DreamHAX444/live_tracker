@@ -20,19 +20,25 @@ import com.livetracker.core.datalocal.repository.RoomLocationOutboxRepository
 import com.livetracker.core.datasupabase.SupabaseClientFactory
 import com.livetracker.core.datasupabase.SupabaseConfig
 import com.livetracker.core.datasupabase.auth.AuthSessionManager
+import com.livetracker.core.datasupabase.realtime.PrivateBroadcastClient
+import com.livetracker.core.datasupabase.repository.SupabaseCommandRepository
 import com.livetracker.core.datasupabase.repository.SupabaseDeviceRepository
-import com.livetracker.core.datasupabase.repository.SupabaseEnrollmentRepository
 import com.livetracker.core.datasupabase.repository.SupabaseEphemeralTransferClient
 import com.livetracker.core.datasupabase.repository.SupabaseHealthSnapshotRepository
 import com.livetracker.core.datasupabase.repository.SupabaseLeaseRepository
+import com.livetracker.core.datasupabase.repository.SupabaseLocationSyncRepository
 import com.livetracker.core.datasupabase.repository.SupabaseMediaSessionRepository
-import com.livetracker.core.domain.model.EnrollmentStatus
-import com.livetracker.core.domain.model.TrackerPowerState
 import com.livetracker.core.domain.repository.RefreshOutcome
 import com.livetracker.core.domain.statemachine.TrackerStateMachine
+import com.livetracker.core.domain.statemachine.TrackerStateSnapshot
 import com.livetracker.core.domain.update.ReleaseVerifier
 import com.livetracker.tracker.BuildConfig
+import com.livetracker.tracker.bg.command.TrackerCommandConsumer
 import com.livetracker.tracker.bg.forensics.ExitReasonCollector
+import com.livetracker.tracker.bg.location.FlpLocationEngine
+import com.livetracker.tracker.bg.location.LiveLocationBroadcaster
+import com.livetracker.tracker.bg.location.LiveLocationCoordinator
+import com.livetracker.tracker.bg.location.LocationAvailabilityMonitor
 import com.livetracker.tracker.bg.oem.OemPostureDetector
 import com.livetracker.tracker.bg.telemetry.HeartbeatScheduler
 import io.github.jan.supabase.SupabaseClient
@@ -46,11 +52,6 @@ import java.security.MessageDigest
 sealed interface EnrollmentBootstrapOutcome {
     data class Enrolled(
         val deviceId: String,
-    ) : EnrollmentBootstrapOutcome
-
-    data class Pending(
-        val shortCode: String?,
-        val requestId: String?,
     ) : EnrollmentBootstrapOutcome
 
     data class Halted(
@@ -71,6 +72,7 @@ sealed interface EnrollmentBootstrapOutcome {
  * - Uses isBackgroundProcess = true so enableLifecycleCallbacks = false in :bg (B8).
  * - Session JWTs live strictly inside Tink-encrypted EncryptedSessionStore.
  */
+@Suppress("TooManyFunctions")
 class BgGraph(
     context: Context,
     val clock: Clock = SystemClock,
@@ -97,7 +99,7 @@ class BgGraph(
         TrackerStateMachine(
             clock = clock,
             onLog = { message -> Log.i(TAG_STATE, message) },
-            onStateApplied = { snapshot -> syncHeartbeatLoop(snapshot.powerState) },
+            onStateApplied = { snapshot -> syncHeartbeatLoop(snapshot) },
         )
     }
 
@@ -105,13 +107,14 @@ class BgGraph(
         RoomLocationOutboxRepository(database.locationOutboxDao())
     }
 
-    private fun syncHeartbeatLoop(state: TrackerPowerState) {
+    private fun syncHeartbeatLoop(snapshot: TrackerStateSnapshot) {
         heartbeatScheduler.onPowerStateChanged(
-            state = state,
+            state = snapshot.powerState,
             deviceIdProvider = ::persistedEnrolledDeviceId,
             healthRepoProvider = { healthSnapshotRepository },
             outboxRepoProvider = { outboxRepository },
         )
+        liveLocationCoordinator?.onPowerStateChanged(snapshot)
     }
 
     val permissionChecker: PermissionChecker by lazy {
@@ -138,14 +141,146 @@ class BgGraph(
         AuthSessionManager(client = client, clock = clock)
     }
 
-    val enrollmentRepository: SupabaseEnrollmentRepository? by lazy {
-        val client = supabaseClient ?: return@lazy null
-        SupabaseEnrollmentRepository(client)
-    }
-
     val deviceRepository: SupabaseDeviceRepository? by lazy {
         val client = supabaseClient ?: return@lazy null
         SupabaseDeviceRepository(client)
+    }
+
+    val commandRepository: SupabaseCommandRepository? by lazy {
+        val client = supabaseClient ?: return@lazy null
+        SupabaseCommandRepository(client = client, json = Json { ignoreUnknownKeys = true })
+    }
+
+    val locationAvailabilityMonitor: LocationAvailabilityMonitor by lazy {
+        LocationAvailabilityMonitor(context = appContext, permissionChecker = permissionChecker)
+    }
+
+    val flpLocationEngine: FlpLocationEngine by lazy {
+        FlpLocationEngine(context = appContext, permissionChecker = permissionChecker)
+    }
+
+    val liveLocationCoordinator: LiveLocationCoordinator? by lazy {
+        val client = supabaseClient ?: return@lazy null
+        val broadcast = PrivateBroadcastClient(client = client, json = Json { ignoreUnknownKeys = true })
+        val broadcaster = LiveLocationBroadcaster(broadcastRepository = broadcast, clock = clock)
+        val locationSyncRepo = SupabaseLocationSyncRepository(client)
+        LiveLocationCoordinator(
+            context = appContext,
+            clock = clock,
+            dispatchers = dispatchers,
+            flpLocationEngine = flpLocationEngine,
+            fgsController = fgsController,
+            outboxRepository = outboxRepository,
+            locationSyncRepository = locationSyncRepo,
+            liveLocationBroadcaster = broadcaster,
+            stateSnapshotProvider = { stateMachine.snapshot },
+            deviceIdProvider = ::persistedEnrolledDeviceId,
+            telemetryProvider = { heartbeatScheduler.captureLiveTelemetry() },
+            onLocationEnabledChanged = { deviceId, _ ->
+                healthSnapshotRepository?.let { repo ->
+                    heartbeatScheduler.sendOneHeartbeat(deviceId, repo, outboxRepository, force = true)
+                }
+            },
+            onLocationToggleWhileSleeping = {
+                com.livetracker.tracker.bg.telemetry.HeartbeatCheckInWorker.enqueueOneTime(appContext)
+            },
+            onWakeCeilingExpired = {
+                val nextSeq = stateMachine.snapshot.stateSeq + 1L
+                stateMachine.transition(
+                    com.livetracker.core.domain.model.TrackerPowerState.SLEEP_STANDBY,
+                    nextSeq,
+                    "local_15m_wake_ceiling",
+                )
+            },
+        )
+    }
+
+    val updatesRepository: com.livetracker.core.datasupabase.repository.SupabaseUpdatesRepository? by lazy {
+        val client = supabaseClient ?: return@lazy null
+        com.livetracker.core.datasupabase.repository.SupabaseUpdatesRepository(client)
+    }
+
+    val trackerUpdateManager: com.livetracker.tracker.bg.update.TrackerUpdateManager? by lazy {
+        val updatesRepo = updatesRepository ?: return@lazy null
+        com.livetracker.tracker.bg.update.TrackerUpdateManager(
+            context = appContext,
+            releaseVerifier = releaseVerifier,
+            apkDownloader = { apkUrl, destFile ->
+                kotlinx.coroutines.withContext(dispatchers.io) {
+                    if (!apkUrl.startsWith("https://", ignoreCase = true)) {
+                        return@withContext AppResult.Failure(
+                            AppError.DomainConflict("UPDATE_INSECURE_URL", "Release APK URL must use HTTPS."),
+                        )
+                    }
+                    var conn: java.net.HttpURLConnection? = null
+                    try {
+                        conn = (java.net.URI.create(apkUrl).toURL().openConnection() as java.net.HttpURLConnection).apply {
+                            connectTimeout = 15_000
+                            readTimeout = 60_000
+                            instanceFollowRedirects = true
+                        }
+                        if (conn.responseCode !in 200..299) {
+                            return@withContext AppResult.Failure(
+                                AppError.DomainConflict("UPDATE_DOWNLOAD_HTTP_${conn.responseCode}", "HTTP ${conn.responseCode}"),
+                            )
+                        }
+                        conn.inputStream.use { input -> destFile.outputStream().use { out -> input.copyTo(out) } }
+                        AppResult.Success(Unit)
+                    } catch (io: java.io.IOException) {
+                        AppResult.Failure(AppError.Network(cause = io))
+                    } finally {
+                        conn?.disconnect()
+                    }
+                }
+            },
+            apkCertSha256Reader = { apkFile ->
+                val pkgInfo =
+                    appContext.packageManager.getPackageArchiveInfo(
+                        apkFile.absolutePath,
+                        android.content.pm.PackageManager.PackageInfoFlags.of(
+                            android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES.toLong(),
+                        ),
+                    )
+                val signer =
+                    pkgInfo?.signingInfo?.apkContentsSigners?.firstOrNull()
+                        ?: pkgInfo?.signingInfo?.signingCertificateHistory?.firstOrNull()
+                if (signer == null) {
+                    AppResult.Failure(AppError.DomainConflict("UPDATE_MISSING_CERT", "APK has no readable signing cert."))
+                } else {
+                    AppResult.Success(ReleaseVerifier.sha256Hex(signer.toByteArray()))
+                }
+            },
+            statusReporter = { status ->
+                updatesRepo.reportTrackerUpdateStatus(
+                    status.copy(installedVersionCode = BuildConfig.VERSION_CODE),
+                )
+            },
+        )
+    }
+
+    val commandConsumer: TrackerCommandConsumer? by lazy {
+        val cmdRepo = commandRepository ?: return@lazy null
+        val devRepo = deviceRepository ?: return@lazy null
+        val healthRepo = healthSnapshotRepository ?: return@lazy null
+        TrackerCommandConsumer(
+            context = appContext,
+            clock = clock,
+            stateMachine = stateMachine,
+            commandRepository = cmdRepo,
+            deviceRepository = devRepo,
+            healthSnapshotRepository = healthRepo,
+            heartbeatScheduler = heartbeatScheduler,
+            oemPostureDetector = oemPostureDetector,
+            locationAvailabilityMonitor = locationAvailabilityMonitor,
+            outboxRepository = outboxRepository,
+            trackerUpdateManager = trackerUpdateManager,
+            updatesRepository = updatesRepository,
+            onMediaStop = {
+                // No background camera/mic FGS can start on stock Android :bg (wiu_bg_capable=false),
+                // so teardown here ensures any active awake FGS/location state transitions cleanly.
+                Log.i(TAG, "MEDIA_STOP teardown executed in :bg (no active background media capture)")
+            },
+        )
     }
 
     val healthSnapshotRepository: SupabaseHealthSnapshotRepository? by lazy {
@@ -181,6 +316,7 @@ class BgGraph(
     }
 
     val heartbeatScheduler: HeartbeatScheduler by lazy {
+        val cmdPrefs = appContext.getSharedPreferences(COMMAND_META_PREFS, Context.MODE_PRIVATE)
         HeartbeatScheduler(
             context = appContext,
             permissionChecker = permissionChecker,
@@ -188,10 +324,17 @@ class BgGraph(
             oemPostureDetector = oemPostureDetector,
             exitReasonCollector = exitReasonCollector,
             dispatchers = dispatchers,
+            persistedStateSeqProvider = { deviceId ->
+                cmdPrefs.getLong("$KEY_LAST_STATE_SEQ_PREFIX$deviceId", 0L)
+            },
         )
     }
 
     fun persistedEnrolledDeviceId(): String? = enrollmentMetaPrefs.getString(KEY_ENROLLED_DEVICE_ID, null)
+
+    fun clearPersistedDeviceId() {
+        enrollmentMetaPrefs.edit().remove(KEY_ENROLLED_DEVICE_ID).apply()
+    }
 
     /**
      * Returns the lowercase hex SHA-256 digest of the device's hardware-backed AndroidKeyStore
@@ -244,8 +387,8 @@ class BgGraph(
             val auth =
                 authSessionManager
                     ?: return@withLock EnrollmentBootstrapOutcome.Halted("SUPABASE_CONFIG_INVALID")
-            val enrollmentRepo =
-                enrollmentRepository
+            val deviceRepo =
+                deviceRepository
                     ?: return@withLock EnrollmentBootstrapOutcome.Halted("SUPABASE_CONFIG_INVALID")
 
             val existingDeviceId = persistedEnrolledDeviceId()
@@ -265,12 +408,12 @@ class BgGraph(
                 }
 
                 is AppResult.Success -> {
-                    Log.i(TAG, "Anonymous session ready for enrollment bootstrap")
+                    Log.i(TAG, "Anonymous session ready for auto-registration")
                 }
             }
 
-            handleEnrollmentStatus(
-                enrollmentRepo = enrollmentRepo,
+            autoRegisterDevice(
+                deviceRepo = deviceRepo,
                 pubkeySha256 = pubkeySha256,
                 fcmToken = fcmToken,
             )
@@ -290,82 +433,30 @@ class BgGraph(
         }
     }
 
-    private suspend fun handleEnrollmentStatus(
-        enrollmentRepo: SupabaseEnrollmentRepository,
+    private suspend fun autoRegisterDevice(
+        deviceRepo: SupabaseDeviceRepository,
         pubkeySha256: String,
         fcmToken: String?,
-    ): EnrollmentBootstrapOutcome {
-        val statusResult =
-            when (val res = enrollmentRepo.getMyStatus()) {
-                is AppResult.Success -> res.value
-                is AppResult.Failure -> {
-                    val detail = errorReason(res.error)
-                    Log.w(TAG, "getMyStatus failed: $detail")
-                    recordLastBootstrap("STATUS_CHECK_FAILED", detail)
-                    return EnrollmentBootstrapOutcome.Halted("STATUS_CHECK_FAILED")
-                }
-            }
-
-        return when (statusResult.status) {
-            EnrollmentStatus.APPROVED,
-            EnrollmentStatus.ALREADY_ENROLLED,
-            -> completeEnrollment(statusResult.deviceId, fcmToken)
-
-            EnrollmentStatus.PENDING -> {
-                Log.i(TAG, "Enrollment PENDING; staying silent")
-                EnrollmentBootstrapOutcome.Pending(
-                    shortCode = statusResult.shortCode,
-                    requestId = enrollmentMetaPrefs.getString(KEY_REQUEST_ID, null),
+    ): EnrollmentBootstrapOutcome =
+        when (
+            val reg =
+                deviceRepo.autoRegisterTracker(
+                    pubkeySha256 = pubkeySha256,
+                    manufacturer = Build.MANUFACTURER.take(MAX_DEVICE_META_LEN),
+                    model = Build.MODEL.take(MAX_DEVICE_META_LEN),
+                    osVersion = Build.VERSION.RELEASE.take(MAX_OS_VERSION_LEN),
+                    appVersionCode = BuildConfig.VERSION_CODE,
                 )
-            }
-
-            EnrollmentStatus.REJECTED -> {
-                Log.w(TAG, "Enrollment REJECTED for current window; staying silent")
-                EnrollmentBootstrapOutcome.Halted("REJECTED")
-            }
-
-            EnrollmentStatus.NOT_REQUESTED,
-            EnrollmentStatus.EXPIRED,
-            -> submitEnrollmentRequest(enrollmentRepo, pubkeySha256, fcmToken)
-        }
-    }
-
-    private suspend fun submitEnrollmentRequest(
-        enrollmentRepo: SupabaseEnrollmentRepository,
-        pubkeySha256: String,
-        fcmToken: String?,
-    ): EnrollmentBootstrapOutcome {
-        val requestResult =
-            enrollmentRepo.requestEnrollment(
-                pubkeySha256 = pubkeySha256,
-                manufacturer = Build.MANUFACTURER.take(MAX_DEVICE_META_LEN),
-                model = Build.MODEL.take(MAX_DEVICE_META_LEN),
-                osVersion = Build.VERSION.RELEASE.take(MAX_OS_VERSION_LEN),
-                appVersionCode = BuildConfig.VERSION_CODE,
-            )
-
-        return when (requestResult) {
+        ) {
             is AppResult.Failure -> {
-                val reason = errorReason(requestResult.error)
-                Log.w(TAG, "requestEnrollment failed: $reason")
-                recordLastBootstrap("REQUEST_FAILED", reason)
+                val reason = errorReason(reg.error)
+                Log.w(TAG, "auto_register_tracker failed: $reason")
+                recordLastBootstrap("AUTO_REGISTER_FAILED", reason)
                 EnrollmentBootstrapOutcome.Halted(reason)
             }
 
-            is AppResult.Success -> {
-                val value = requestResult.value
-                if (value.status == EnrollmentStatus.ALREADY_ENROLLED || value.status == EnrollmentStatus.APPROVED) {
-                    completeEnrollment(value.deviceId, fcmToken)
-                } else {
-                    persistPendingMeta(requestId = value.requestId, shortCode = value.shortCode)
-                    EnrollmentBootstrapOutcome.Pending(
-                        shortCode = value.shortCode,
-                        requestId = value.requestId,
-                    )
-                }
-            }
+            is AppResult.Success -> completeEnrollment(reg.value, fcmToken)
         }
-    }
 
     private suspend fun completeEnrollment(
         deviceId: String?,
@@ -415,18 +506,6 @@ class BgGraph(
             .apply()
     }
 
-    private fun persistPendingMeta(
-        requestId: String?,
-        shortCode: String?,
-    ) {
-        enrollmentMetaPrefs
-            .edit()
-            .apply {
-                if (requestId != null) putString(KEY_REQUEST_ID, requestId)
-                if (shortCode != null) putString(KEY_SHORT_CODE, shortCode)
-            }.apply()
-    }
-
     private fun findMissingConfigKeys(): List<String> =
         buildList {
             if (BuildConfig.SUPABASE_URL.isBlank()) add(PROP_SUPABASE_URL)
@@ -459,11 +538,11 @@ class BgGraph(
         private const val TAG = "BgGraph"
         private const val TAG_STATE = "TrackerStateMachine"
         private const val ENROLLMENT_META_PREFS = "trace_enrollment_meta"
+        private const val COMMAND_META_PREFS = "trace_command_meta"
+        private const val KEY_LAST_STATE_SEQ_PREFIX = "last_state_seq_"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val ENROLLMENT_KEY_ALIAS = "trace_enrollment_pubkey"
         private const val KEY_ENROLLED_DEVICE_ID = "enrolled_device_id"
-        private const val KEY_REQUEST_ID = "pending_request_id"
-        private const val KEY_SHORT_CODE = "pending_short_code"
         private const val KEY_LAST_OUTCOME = "last_bootstrap_outcome"
         private const val KEY_LAST_DETAIL = "last_bootstrap_detail"
         private const val KEY_LAST_AT_MS = "last_bootstrap_at_ms"

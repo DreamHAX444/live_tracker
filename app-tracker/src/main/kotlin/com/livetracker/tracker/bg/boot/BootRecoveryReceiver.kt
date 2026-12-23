@@ -1,10 +1,13 @@
 package com.livetracker.tracker.bg.boot
 
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.util.Log
 import com.livetracker.core.domain.policy.BootRecoveryPolicy
+import com.livetracker.tracker.SetupActivity
 import com.livetracker.tracker.bg.forensics.ExitReasonCollector
 import com.livetracker.tracker.bg.location.OutboxSyncWorker
 import com.livetracker.tracker.bg.telemetry.HeartbeatCheckInWorker
@@ -43,6 +46,9 @@ class BootRecoveryReceiver : BroadcastReceiver() {
             BootRecoveryPolicy.RecoveryKind.PACKAGE_REPLACED,
             -> {
                 Log.i(TAG, "${plan.kind}: re-registering periodic work (wasForceStopped=$wasForceStopped)")
+                if (plan.kind == BootRecoveryPolicy.RecoveryKind.PACKAGE_REPLACED) {
+                    ensureLauncherComponentEnabled(context)
+                }
                 recordRecoveryMarker(context, action.orEmpty(), wasForceStopped)
                 OutboxSyncWorker.schedulePeriodicCheckIn(context)
                 HeartbeatCheckInWorker.schedulePeriodicCheckIn(context)
@@ -52,6 +58,19 @@ class BootRecoveryReceiver : BroadcastReceiver() {
             BootRecoveryPolicy.RecoveryKind.IGNORED -> {
                 Log.d(TAG, "Ignoring unexpected action: $action")
             }
+        }
+    }
+
+    private fun ensureLauncherComponentEnabled(context: Context) {
+        val pm = context.packageManager
+        val component = ComponentName(context, SetupActivity::class.java)
+        if (pm.getComponentEnabledSetting(component) == PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
+            pm.setComponentEnabledSetting(
+                component,
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                PackageManager.DONT_KILL_APP,
+            )
+            Log.i(TAG, "Re-enabled SetupActivity launcher component after package replace")
         }
     }
 

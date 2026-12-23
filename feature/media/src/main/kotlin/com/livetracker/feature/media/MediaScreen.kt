@@ -68,6 +68,7 @@ fun MediaScreen(
             MediaPreviewBox(
                 frameBytes = state.displayFrameBytes,
                 connectionState = state.connectionState,
+                ramSnapshotCapturedAtEpochMillis = state.ramSnapshotCapturedAtEpochMillis,
                 modifier = Modifier.fillMaxWidth().weight(1f),
             )
 
@@ -129,6 +130,12 @@ fun MediaScreen(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 OutlinedButton(
+                    onClick = { onSwitchMode(MediaViewerMode.VIDEO_ONLY) },
+                    modifier = Modifier.weight(1f).heightIn(min = TraceTokens.MinTouchTarget),
+                ) {
+                    Text("Camera only")
+                }
+                OutlinedButton(
                     onClick = { onSwitchMode(MediaViewerMode.AUDIO_ONLY) },
                     modifier = Modifier.weight(1f).heightIn(min = TraceTokens.MinTouchTarget),
                 ) {
@@ -138,14 +145,14 @@ fun MediaScreen(
                     onClick = { onSwitchMode(MediaViewerMode.AUDIO_AND_VIDEO) },
                     modifier = Modifier.weight(1f).heightIn(min = TraceTokens.MinTouchTarget),
                 ) {
-                    Text("Camera 480p")
+                    Text("Both 480p")
                 }
-                Button(
-                    onClick = onRetryIce,
-                    modifier = Modifier.weight(1f).heightIn(min = TraceTokens.MinTouchTarget),
-                ) {
-                    Text("Retry ICE")
-                }
+            }
+            Button(
+                onClick = onRetryIce,
+                modifier = Modifier.fillMaxWidth().heightIn(min = TraceTokens.MinTouchTarget),
+            ) {
+                Text("Retry ICE")
             }
         }
     }
@@ -189,11 +196,12 @@ private fun MediaHeader(
     }
 }
 
-@Suppress("FunctionNaming")
+@Suppress("FunctionNaming", "LongMethod")
 @Composable
 private fun MediaPreviewBox(
     frameBytes: ByteArray?,
     connectionState: MediaConnectionState,
+    ramSnapshotCapturedAtEpochMillis: Long?,
     modifier: Modifier = Modifier,
 ) {
     var bitmap by remember { mutableStateOf<ImageBitmap?>(null) }
@@ -224,6 +232,22 @@ private fun MediaPreviewBox(
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize(),
             )
+            if (ramSnapshotCapturedAtEpochMillis != null) {
+                val ageSec =
+                    ((System.currentTimeMillis() - ramSnapshotCapturedAtEpochMillis) / 1_000L)
+                        .coerceAtLeast(0L)
+                Surface(
+                    shape = RoundedCornerShape(TraceTokens.RadiusMd),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(TraceTokens.SpaceSm),
+                ) {
+                    Text(
+                        text = "Snapshot age ${ageSec}s",
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
         } else {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(

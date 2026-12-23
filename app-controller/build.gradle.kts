@@ -28,10 +28,21 @@ android {
         buildConfig = true
     }
 
+    buildTypes {
+        getByName("release") {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+        }
+    }
+
     defaultConfig {
         applicationId = "com.livetracker.controller"
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "SUPABASE_URL", localPropAsBuildConfigString("SUPABASE_URL"))
         buildConfigField(
@@ -68,6 +79,7 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.tink.android)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.firebase.messaging)
 
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)

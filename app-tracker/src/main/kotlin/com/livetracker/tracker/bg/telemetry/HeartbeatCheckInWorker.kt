@@ -13,10 +13,10 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
+import com.livetracker.core.common.AppError
 import com.livetracker.core.common.AppResult
 import com.livetracker.core.datalocal.repository.RoomLocationOutboxRepository
 import com.livetracker.core.datasupabase.repository.SupabaseDeviceRepository
-import com.livetracker.core.domain.policy.FcmWakePolicy
 import com.livetracker.core.domain.policy.HeartbeatPolicy
 import com.livetracker.tracker.TrackerApplication
 import com.livetracker.tracker.bg.BgGraph
@@ -35,6 +35,7 @@ class HeartbeatCheckInWorker(
     appContext: Context,
     params: WorkerParameters,
 ) : CoroutineWorker(appContext, params) {
+    @Suppress("ReturnCount")
     override suspend fun doWork(): Result {
         val bgGraph = resolveBgGraph()
         if (bgGraph == null) {
@@ -46,18 +47,14 @@ class HeartbeatCheckInWorker(
             bgGraph.persistedEnrolledDeviceId()
                 ?: when (val outcome = runEnrollmentBootstrap(bgGraph)) {
                     is EnrollmentBootstrapOutcome.Enrolled -> outcome.deviceId
-                    is EnrollmentBootstrapOutcome.Pending -> {
-                        Log.i(TAG, "Enrollment PENDING (requestId=${outcome.requestId}); keeping heartbeat silent")
-                        return Result.success()
-                    }
 
                     is EnrollmentBootstrapOutcome.ConfigMissing -> {
-                        Log.e(TAG, "Enrollment config missing: ${outcome.missingKeys.joinToString(", ")}")
+                        Log.e(TAG, "Auto-register config missing: ${outcome.missingKeys.joinToString(", ")}")
                         return Result.failure()
                     }
 
                     is EnrollmentBootstrapOutcome.Halted -> {
-                        Log.w(TAG, "Enrollment halted: ${outcome.reason}")
+                        Log.w(TAG, "Auto-register halted: ${outcome.reason}")
                         return if (isTransientEnrollmentFailure(outcome.reason)) {
                             Result.retry()
                         } else {
@@ -76,12 +73,27 @@ class HeartbeatCheckInWorker(
             }
 
             else -> {
+                bgGraph.authSessionManager?.refreshIfDue()
                 bgGraph.oemPostureDetector.reportDevicePosture(deviceRepo)
-                refreshFcmTokenIfDue(bgGraph, deviceRepo)
+                registerFcmTokenOnCheckIn(bgGraph, deviceRepo)
+                bgGraph.commandConsumer?.consumePending(deviceId)
                 val outboxRepo = RoomLocationOutboxRepository(bgGraph.database.locationOutboxDao())
-                when (bgGraph.heartbeatScheduler.sendOneHeartbeat(deviceId, healthRepo, outboxRepo)) {
-                    is AppResult.Success -> Result.success()
-                    is AppResult.Failure -> Result.retry()
+                when (val hb = bgGraph.heartbeatScheduler.sendOneHeartbeat(deviceId, healthRepo, outboxRepo)) {
+                    is AppResult.Success -> {
+                        bgGraph.recordLastBootstrap("HB_OK", "stateSeq=${bgGraph.stateMachine.snapshot.stateSeq}")
+                        Result.success()
+                    }
+                    is AppResult.Failure -> {
+                        if (hb.error is AppError.Forbidden) {
+                            Log.w(
+                                TAG,
+                                "Device rejected by RLS (likely deleted); clearing local device_id to re-register",
+                            )
+                            bgGraph.clearPersistedDeviceId()
+                        }
+                        bgGraph.recordLastBootstrap("HB_FAILED", hb.error.toString())
+                        Result.retry()
+                    }
                 }
             }
         }
@@ -104,18 +116,14 @@ class HeartbeatCheckInWorker(
 
     private fun isTransientEnrollmentFailure(reason: String): Boolean =
         reason == "ANON_SIGN_IN_FAILED" ||
-            reason == "STATUS_CHECK_FAILED" ||
-            reason == "NETWORK_ERROR"
+            reason == "AUTO_REGISTER_FAILED" ||
+            reason.startsWith("NETWORK_ERROR")
 
-    private suspend fun refreshFcmTokenIfDue(
+    private suspend fun registerFcmTokenOnCheckIn(
         bgGraph: BgGraph,
         deviceRepo: SupabaseDeviceRepository,
     ) {
-        val lastRegistered = TraceFirebaseMessagingService.lastTokenRegisteredEpochMs(applicationContext)
         val now = bgGraph.clock.nowEpochMillis()
-        if (!FcmWakePolicy.isTokenRefreshDue(lastRegisteredEpochMs = lastRegistered, nowEpochMs = now)) {
-            return
-        }
         val tokenResult = fetchCurrentFcmTokenResult(bgGraph)
         val token = tokenResult.first
         if (token.isNullOrBlank()) {
@@ -126,12 +134,12 @@ class HeartbeatCheckInWorker(
             is AppResult.Success -> {
                 TraceFirebaseMessagingService.saveTokenTimestamp(applicationContext, now)
                 bgGraph.recordLastBootstrap("FCM_TOKEN_OK", "registered")
-                Log.i(TAG, "Monthly FCM token refresh registered")
+                Log.i(TAG, "FCM token registered on check-in")
             }
 
             is AppResult.Failure -> {
                 bgGraph.recordLastBootstrap("FCM_TOKEN_FAILED", res.error.toString())
-                Log.w(TAG, "Monthly FCM token refresh failed: ${res.error}")
+                Log.w(TAG, "FCM token check-in registration failed: ${res.error}")
             }
         }
     }

@@ -23,11 +23,14 @@ import com.livetracker.core.domain.repository.CommandRepository
 import com.livetracker.core.domain.repository.LeaseRepository
 import com.livetracker.core.domain.repository.MediaSessionRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.logging.Logger
@@ -57,6 +60,7 @@ class MediaViewModel
         private val iceRestartDebouncer = IceRestartDebouncer()
         private var currentControllerId: String? = null
         private var currentLeaseType: LeaseType = LeaseType.MEDIA_VIDEO
+        private var sessionRenewJob: Job? = null
         private var started = false
 
         private val _state = MutableStateFlow(MediaUiState())
@@ -226,6 +230,7 @@ class MediaViewModel
             return when (val sessionResult = sessionRepo.startSession(deviceId, controllerId, sessionType)) {
                 is AppResult.Success -> {
                     _state.update { it.copy(sessionId = sessionResult.value.id) }
+                    startSessionRenewLoop(sessionResult.value.id, controllerId, deviceId)
                     true
                 }
 
@@ -268,10 +273,10 @@ class MediaViewModel
                         },
                     errorMessage = error.toUserMessage(),
                     statusMessage =
-                        if (isCapError) {
-                            "Viewer cap reached"
-                        } else {
-                            "Could not start media session"
+                        when {
+                            isCapError -> "Viewer cap reached"
+                            error is AppError.Forbidden -> "Controller access denied"
+                            else -> "Could not start media session"
                         },
                 )
             }
@@ -349,10 +354,70 @@ class MediaViewModel
             }
         }
 
+        private fun startSessionRenewLoop(
+            sessionId: String,
+            controllerId: String,
+            deviceId: String,
+        ) {
+            sessionRenewJob?.cancel()
+            val sessionRepo = mediaSessionRepository ?: return
+            sessionRenewJob =
+                viewModelScope.launch {
+                    // Bound renewal to the 15-min hard wake-ceiling so a forgotten session never renews forever.
+                    repeat(MAX_SESSION_RENEWALS) {
+                        if (!isActive) return@launch
+                        delay(SESSION_RENEW_INTERVAL_MS)
+                        when (val res = sessionRepo.renewSession(sessionId)) {
+                            is AppResult.Success -> Unit
+                            is AppResult.Failure ->
+                                logger.warning("renew_media_session failed for $sessionId: ${res.error}")
+                        }
+                        leaseRepository?.let { leaseRepo ->
+                            when (val lRes = leaseRepo.acquireOrRenew(controllerId, deviceId, currentLeaseType)) {
+                                is AppResult.Success -> Unit
+                                is AppResult.Failure ->
+                                    logger.warning("Media lease renew failed for $deviceId: ${lRes.error}")
+                            }
+                        }
+                    }
+                }
+        }
+
         fun switchMode(newMode: MediaViewerMode) {
+            val deviceId = _state.value.deviceId
+            val controllerId = currentControllerId
+            val isOwner = _state.value.isOwner
             viewModelScope.launch {
+                val upgradingToVideo = newMode.wantsVideo && !_state.value.mode.wantsVideo
+                val canCheckCap = controllerId != null && deviceId.isNotBlank()
+                if (upgradingToVideo && canCheckCap) {
+                    val active = loadActiveViewersFromServer(deviceId).filterNot { it.viewerId == controllerId }
+                    val decision =
+                        MediaViewerPolicy.evaluateJoin(
+                            activeViewers = active,
+                            candidate =
+                                ActiveMediaViewer(
+                                    viewerId = controllerId,
+                                    isOwner = isOwner,
+                                    mode = newMode,
+                                    joinedAtEpochMillis = clock.nowEpochMillis(),
+                                ),
+                        )
+                    if (!handleJoinDecision(deviceId, decision)) return@launch
+                }
                 when (val result = backend.setMode(newMode)) {
-                    is AppResult.Success -> _state.update { it.copy(mode = newMode) }
+                    is AppResult.Success -> {
+                        val nextLeaseType = if (newMode.wantsVideo) LeaseType.MEDIA_VIDEO else LeaseType.MEDIA_AUDIO
+                        if (nextLeaseType != currentLeaseType && controllerId != null && deviceId.isNotBlank()) {
+                            val oldType = currentLeaseType
+                            currentLeaseType = nextLeaseType
+                            leaseRepository?.let { repo ->
+                                repo.acquireOrRenew(controllerId, deviceId, nextLeaseType)
+                                repo.release(controllerId, deviceId, oldType)
+                            }
+                        }
+                        _state.update { it.copy(mode = newMode) }
+                    }
                     is AppResult.Failure -> _state.update { it.copy(errorMessage = result.error.toUserMessage()) }
                 }
             }
@@ -405,6 +470,8 @@ class MediaViewModel
         fun closeAndTeardown() {
             val snapshot = _state.value
             val controllerId = currentControllerId
+            sessionRenewJob?.cancel()
+            sessionRenewJob = null
             started = false
             viewModelScope.launch {
                 withContext(NonCancellable) {
@@ -432,5 +499,10 @@ class MediaViewModel
         override fun onCleared() {
             closeAndTeardown()
             super.onCleared()
+        }
+
+        companion object {
+            private const val SESSION_RENEW_INTERVAL_MS = 5_000L
+            private const val MAX_SESSION_RENEWALS = 180
         }
     }

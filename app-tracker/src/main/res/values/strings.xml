@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="location_toggle_a11y_label">Trace Auto Location-On</string>
+    <string name="location_toggle_a11y_description">Allows Trace to automatically turn on the system Location toggle in Settings when the owner sends a remote location_on command. Used only on the Location Settings screen.</string>
+</resources>

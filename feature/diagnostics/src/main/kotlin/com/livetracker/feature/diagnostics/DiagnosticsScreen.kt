@@ -14,14 +14,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -33,14 +34,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.livetracker.core.common.IsoTimeParser
 import com.livetracker.core.designsystem.theme.TraceTokens
 import com.livetracker.core.domain.diagnostics.ProbeResult
 import com.livetracker.core.domain.diagnostics.ProbeType
 import com.livetracker.core.domain.model.ControllerInstallation
-import com.livetracker.core.domain.model.EnrollmentRequest
-import com.livetracker.core.domain.model.EnrollmentStatus
+import com.livetracker.core.domain.model.DeviceCommand
 import com.livetracker.core.domain.model.MediaSession
 import com.livetracker.core.domain.model.TrackerPermissionPosture
+import com.livetracker.core.domain.model.TrackerPowerState
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import java.util.logging.Logger
+
+private val diagnosticsScreenLogger = Logger.getLogger("DiagnosticsScreen")
+private const val PROCESS_HEALTH_STALE_SEC = 90L
+
+private const val SHORT_ID_LENGTH = 8
 
 /**
  * Owner-only Diagnostics screen (C9).
@@ -55,10 +67,7 @@ fun DiagnosticsScreen(
     onRunProbe: (deviceId: String, ProbeType) -> Unit,
     onRevokeInstallation: (String) -> Unit,
     onOwnerJoinVideo: (deviceId: String) -> Unit,
-    onOpenEnrollmentWindow: () -> Unit,
-    onCloseEnrollmentWindow: (String) -> Unit,
-    onApproveRequest: (requestId: String, label: String, rebindDeviceId: String?) -> Unit,
-    onRejectRequest: (String) -> Unit,
+    onDeleteDevice: (deviceId: String) -> Unit,
     onDismissBanner: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
@@ -79,6 +88,38 @@ fun DiagnosticsScreen(
                 }
             }
             return@Surface
+        }
+
+        var pendingDeleteDevice by remember { mutableStateOf<DeviceDiagnosticsCard?>(null) }
+
+        pendingDeleteDevice?.let { target ->
+            AlertDialog(
+                onDismissRequest = { pendingDeleteDevice = null },
+                title = { Text("Delete device?") },
+                text = {
+                    Text(
+                        "Permanently delete \"${target.device.label}\" (${target.device.id.take(SHORT_ID_LENGTH)}…)? " +
+                            "This also removes its push tokens, pending commands, viewer leases, and health snapshots.",
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            val id = target.device.id
+                            pendingDeleteDevice = null
+                            onDeleteDevice(id)
+                        },
+                        enabled = state.deletingDeviceId == null,
+                    ) {
+                        Text("Delete", color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingDeleteDevice = null }) {
+                        Text("Cancel")
+                    }
+                },
+            )
         }
 
         LazyColumn(
@@ -119,23 +160,13 @@ fun DiagnosticsScreen(
             }
 
             item {
-                EnrollmentSection(
-                    state = state,
-                    onOpenWindow = onOpenEnrollmentWindow,
-                    onCloseWindow = onCloseEnrollmentWindow,
-                    onApprove = onApproveRequest,
-                    onReject = onRejectRequest,
-                )
-            }
-
-            item {
                 Text("Per-Device Health Matrix", style = MaterialTheme.typography.titleSmall)
             }
 
             if (state.deviceCards.isEmpty() && !state.isLoading) {
                 item {
                     Text(
-                        "No enrolled tracker devices yet. Open a 10-minute enrollment window above.",
+                        "No tracker devices yet. Install and open Trace Tracker — it auto-registers on first check-in.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -145,13 +176,21 @@ fun DiagnosticsScreen(
                     DeviceHealthCard(
                         card = card,
                         selected = state.selectedCard?.device?.id == card.device.id,
+                        isDeleting = state.deletingDeviceId == card.device.id,
                         onSelect = { onSelectDevice(card.device.id) },
                         onOwnerJoin = { onOwnerJoinVideo(card.device.id) },
+                        onDeleteClick = { pendingDeleteDevice = card },
                     )
                 }
             }
 
             state.selectedCard?.let { selected ->
+                item {
+                    PendingCommandsSection(
+                        deviceLabel = selected.device.label,
+                        pendingCommands = selected.pendingCommands,
+                    )
+                }
                 item {
                     ProbesSection(
                         deviceId = selected.device.id,
@@ -215,8 +254,10 @@ private fun BannerCard(
 private fun DeviceHealthCard(
     card: DeviceDiagnosticsCard,
     selected: Boolean,
+    isDeleting: Boolean,
     onSelect: () -> Unit,
     onOwnerJoin: () -> Unit,
+    onDeleteClick: () -> Unit,
 ) {
     val d = card.device
     val snap = card.latestSnapshot
@@ -244,23 +285,11 @@ private fun DeviceHealthCard(
                 )
                 TextButton(onClick = onSelect) { Text(if (selected) "Selected" else "Select") }
             }
+            // Group 1: Device
+            Text("DEVICE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
-                "State: ${d.powerState.name} · seq=${d.stateSeq} · " +
+                "ID: ${d.id.take(SHORT_ID_LENGTH)}… · State: ${d.powerState.name} · seq=${d.stateSeq} · " +
                     "OS=${d.osVersion ?: "?"} · v${d.appVersionCode ?: "?"}",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Text(
-                "Bearer: ${snap?.bearer?.wireValue ?: d.lastBearer?.wireValue ?: "?"} · " +
-                    "Signal: ${snap?.signalLevel ?: d.lastSignalLevel ?: "?"}/4 " +
-                    "(${snap?.signalDbm ?: d.lastSignalDbm ?: "?"} dBm) · " +
-                    "Battery: ${snap?.batteryPct ?: d.lastBatteryPct ?: "?"}%",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Text(
-                "FCM deprioritized: ${snap?.fcmDeprioritized ?: d.fcmDeprioritized ?: "unknown"} · " +
-                    "Outbox backlog: ${snap?.outboxBacklogCount ?: d.outboxBacklogCount} · " +
-                    "wasForceStopped: ${card.forensics.wasForceStopped ?: "unknown"} · " +
-                    "MemoryLimiter:AnonSwap: ${card.forensics.memoryLimiterAnonSwap ?: "none"}",
                 style = MaterialTheme.typography.bodySmall,
             )
             Text(
@@ -269,7 +298,21 @@ private fun DeviceHealthCard(
                 style = MaterialTheme.typography.bodySmall,
             )
             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-            Text("8-Permission Checklist:", style = MaterialTheme.typography.labelMedium)
+
+            // Group 2: Connectivity
+            Text("CONNECTIVITY", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "Bearer: ${snap?.bearer?.wireValue ?: d.lastBearer?.wireValue ?: "?"} · " +
+                    "Signal: ${snap?.signalLevel ?: d.lastSignalLevel ?: "?"}/4 " +
+                    "(${snap?.signalDbm ?: d.lastSignalDbm ?: "?"} dBm) · " +
+                    "Battery: ${snap?.batteryPct ?: d.lastBatteryPct ?: "?"}% · " +
+                    "FCM deprioritized: ${snap?.fcmDeprioritized ?: d.fcmDeprioritized ?: "unknown"}",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+            // Group 3: Permissions (read-only 8-key checklist)
+            Text("PERMISSIONS (8-Permission Checklist)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             TrackerPermissionPosture.REQUIRED_KEYS.chunked(2).forEach { pair ->
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     pair.forEach { key ->
@@ -288,12 +331,132 @@ private fun DeviceHealthCard(
                     }
                 }
             }
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+            // Group 4: App health (measured fields + labeled inference)
+            Text("APP HEALTH", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val fgsLabel =
+                when (card.forensics.fgsRunning) {
+                    true -> "running"
+                    false -> "stopped"
+                    null -> "unknown (older tracker)"
+                }
+            val processHealthLabel = inferProcessHealth(d.powerState, d.lastHeartbeatAtIso ?: snap?.receivedAtIso)
+            Text(
+                "FGS: $fgsLabel · wasForceStopped: ${card.forensics.wasForceStopped ?: "unknown"} · " +
+                    "MemoryLimiter:AnonSwap: ${card.forensics.memoryLimiterAnonSwap ?: "none"}",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                "Process health: $processHealthLabel",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+            // Group 5: Location pipeline
+            Text("LOCATION PIPELINE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "Location enabled: ${snap?.locationEnabled ?: d.lastLocationEnabled ?: "unknown"} · " +
+                    "Background location: ${snap?.bgLocationGranted ?: d.bgLocationGranted ?: "unknown"} · " +
+                    "Outbox backlog: ${snap?.outboxBacklogCount ?: d.outboxBacklogCount}",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+            // Group 6: Crash history (from forensics.last_crash)
+            Text("CRASH HISTORY", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val crash = card.forensics.lastCrash
+            Text(
+                if (crash != null) {
+                    val whenText = formatCrashTime(crash.atEpochMillis)
+                    "Last crash ($whenText): ${crash.message}"
+                } else {
+                    "Last crash: none reported (or older tracker)"
+                },
+                style = MaterialTheme.typography.bodySmall,
+            )
             Spacer(modifier = Modifier.height(4.dp))
-            OutlinedButton(onClick = onOwnerJoin, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Owner Join Video (max 2 @480p)")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(TraceTokens.SpaceSm),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedButton(onClick = onOwnerJoin, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                    Text("Owner Join Video (max 2 @480p)")
+                }
+                OutlinedButton(
+                    onClick = onDeleteClick,
+                    enabled = !isDeleting,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(if (isDeleting) "Deleting…" else "Delete")
+                }
             }
         }
     }
+}
+
+@Suppress("FunctionNaming")
+@Composable
+private fun PendingCommandsSection(
+    deviceLabel: String,
+    pendingCommands: List<DeviceCommand>,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(TraceTokens.SpaceSm)) {
+        Text(
+            "COMMANDS — Pending Requests ($deviceLabel · ${pendingCommands.size})",
+            style = MaterialTheme.typography.titleSmall,
+        )
+        if (pendingCommands.isEmpty()) {
+            Text(
+                "No PENDING commands queued.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            pendingCommands.forEach { cmd ->
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(TraceTokens.SpaceMd),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            "${cmd.commandType.wireValue.uppercase(Locale.US)} · ${cmd.state.name} · seq=${cmd.stateSeq}",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            "id=${cmd.id.take(SHORT_ID_LENGTH)}… · created=${cmd.createdAtIso ?: "?"} · expires=${cmd.expiresAtIso ?: "?"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun inferProcessHealth(
+    powerState: TrackerPowerState,
+    lastHeartbeatIso: String?,
+): String {
+    if (powerState == TrackerPowerState.SLEEP_STANDBY) {
+        return "Standby (sleep check-in cadence — inference excluded)"
+    }
+    val hbMs = lastHeartbeatIso?.let { IsoTimeParser.parseEpochMillis(it, diagnosticsScreenLogger) }
+        ?: return "Unknown (no heartbeat timestamp)"
+    val ageSec = ((System.currentTimeMillis() - hbMs).coerceAtLeast(0L)) / 1_000L
+    return if (ageSec > PROCESS_HEALTH_STALE_SEC) {
+        "Likely not responding (inferred — last heartbeat ${ageSec}s ago)"
+    } else {
+        "Responsive (inferred — last heartbeat ${ageSec}s ago)"
+    }
+}
+
+private fun formatCrashTime(epochMillis: Long): String {
+    val formatter = DateTimeFormatter.ofPattern("d MMM HH:mm:ss", Locale.US).withZone(ZoneId.systemDefault())
+    return formatter.format(Instant.ofEpochMilli(epochMillis))
 }
 
 @Suppress("FunctionNaming")
@@ -368,107 +531,6 @@ private fun MediaSessionsSection(
                         "expires=${s.leaseExpiresAtIso}",
                     style = MaterialTheme.typography.bodySmall,
                 )
-            }
-        }
-    }
-}
-
-@Suppress("FunctionNaming")
-@Composable
-private fun EnrollmentSection(
-    state: DiagnosticsUiState,
-    onOpenWindow: () -> Unit,
-    onCloseWindow: (String) -> Unit,
-    onApprove: (requestId: String, label: String, rebindDeviceId: String?) -> Unit,
-    onReject: (String) -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(TraceTokens.SpaceSm)) {
-        Text("Headless Tracker Enrollment (10-min window)", style = MaterialTheme.typography.titleSmall)
-        val open = state.openEnrollmentWindow
-        if (open == null) {
-            Button(onClick = onOpenWindow, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Open 10-min Enrollment Window")
-            }
-        } else {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(TraceTokens.SpaceMd),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        "Window open · approved ${open.approvedCount}/${open.maxDevices} · " +
-                            "expires ${open.expiresAtIso}",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    OutlinedButton(
-                        onClick = { onCloseWindow(open.id) },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text("Close Window")
-                    }
-                }
-            }
-        }
-        val pending = state.enrollmentRequests.filter { it.status == EnrollmentStatus.PENDING }
-        pending.forEach { req ->
-            PendingEnrollmentCard(req = req, onApprove = onApprove, onReject = onReject)
-        }
-    }
-}
-
-@Suppress("FunctionNaming")
-@Composable
-private fun PendingEnrollmentCard(
-    req: EnrollmentRequest,
-    onApprove: (requestId: String, label: String, rebindDeviceId: String?) -> Unit,
-    onReject: (String) -> Unit,
-) {
-    var label by remember(req.id) {
-        val defaultName = listOfNotNull(req.manufacturer, req.model).joinToString(" ").ifBlank { "Tracker" }
-        mutableStateOf(defaultName)
-    }
-    var rebindId by remember(req.id) { mutableStateOf("") }
-    val shortCode = req.pubkeySha256.take(8).uppercase()
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(TraceTokens.SpaceMd),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(
-                "Pending: $shortCode — ${req.manufacturer ?: "?"} ${req.model ?: ""}",
-                style = MaterialTheme.typography.labelLarge,
-            )
-            Text(
-                "OS ${req.osVersion ?: "?"} · v${req.appVersionCode ?: "?"}",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            OutlinedTextField(
-                value = label,
-                onValueChange = { label = it },
-                label = { Text("Device label") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = rebindId,
-                onValueChange = { rebindId = it },
-                label = { Text("Optional rebind device ID") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = { onApprove(req.id, label, rebindId.ifBlank { null }) },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text("Approve")
-                }
-                OutlinedButton(
-                    onClick = { onReject(req.id) },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text("Reject")
-                }
             }
         }
     }

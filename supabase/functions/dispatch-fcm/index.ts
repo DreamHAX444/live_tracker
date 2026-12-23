@@ -175,6 +175,32 @@ function isValidWebhookPayload(raw: unknown): raw is WebhookPayload {
   );
 }
 
+function resolveAdminSupabaseKey(): { key: string; source: string } {
+  const secretKeysRaw = Deno.env.get("SUPABASE_SECRET_KEYS") ?? "";
+  if (secretKeysRaw) {
+    try {
+      const parsed = JSON.parse(secretKeysRaw) as Record<string, unknown>;
+      const defaultKey = typeof parsed["default"] === "string" ? parsed["default"] : "";
+      if (defaultKey) {
+        return { key: defaultKey, source: "SUPABASE_SECRET_KEYS[default]" };
+      }
+      const firstKey = Object.entries(parsed).find(
+        ([, val]) => typeof val === "string" && val.length > 0,
+      );
+      if (firstKey) {
+        return { key: firstKey[1] as string, source: `SUPABASE_SECRET_KEYS[${firstKey[0]}]` };
+      }
+    } catch {
+      console.error("dispatch-fcm: failed to parse SUPABASE_SECRET_KEYS JSON");
+    }
+  }
+  const legacyKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+  if (legacyKey) {
+    return { key: legacyKey, source: "SUPABASE_SERVICE_ROLE_KEY" };
+  }
+  return { key: "", source: "MISSING" };
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method !== "POST") {
     return jsonResponse({
@@ -234,12 +260,12 @@ Deno.serve(async (req: Request) => {
   }
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+  const { key: serviceKey, source: keySource } = resolveAdminSupabaseKey();
   const projectId = Deno.env.get("FIREBASE_PROJECT_ID") ?? "";
   const saRaw = Deno.env.get("FIREBASE_SERVICE_ACCOUNT_JSON") ?? "";
 
   if (!supabaseUrl || !serviceKey || !projectId || !saRaw) {
-    console.error("dispatch-fcm: missing required env configuration");
+    console.error("dispatch-fcm: missing required env configuration", { keySource });
     return jsonResponse({
       ok: false,
       table: body.table,
@@ -252,6 +278,7 @@ Deno.serve(async (req: Request) => {
     }, 500);
   }
 
+  console.log("dispatch-fcm: admin client key source =", keySource);
   const admin = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false } });
   const recordId = String(body.record.id ?? "");
 

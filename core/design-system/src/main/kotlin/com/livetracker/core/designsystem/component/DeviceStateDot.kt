@@ -1,14 +1,12 @@
 package com.livetracker.core.designsystem.component
 
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -109,23 +107,17 @@ fun DeviceStateDot(
     val fillColor = Color(spec.colorArgb)
     val strokeColor = spec.strokeArgb?.let(::Color)
 
-    val pulseAlpha =
+    // Pulse-once-on-arrival (no continuous looping blink): fires once when syncing begins or
+    // when the caller provides a new arrival key, then rests solid at 1.0 alpha.
+    val pulseAlpha = remember { Animatable(1.0f) }
+    LaunchedEffect(isSyncing) {
         if (isSyncing) {
-            val transition = rememberInfiniteTransition(label = "syncing_pulse")
-            val animated by transition.animateFloat(
-                initialValue = 0.35f,
-                targetValue = 1.0f,
-                animationSpec =
-                    infiniteRepeatable(
-                        animation = tween(durationMillis = 900),
-                        repeatMode = RepeatMode.Reverse,
-                    ),
-                label = "syncing_alpha",
-            )
-            animated
+            pulseAlpha.snapTo(0.45f)
+            pulseAlpha.animateTo(1.0f, animationSpec = tween(durationMillis = 300))
         } else {
-            1.0f
+            pulseAlpha.snapTo(1.0f)
         }
+    }
 
     Canvas(
         modifier =
@@ -144,7 +136,7 @@ fun DeviceStateDot(
             fillColor = fillColor,
             strokeColor = strokeColor,
             strokePx = strokePx,
-            pulseAlpha = pulseAlpha,
+            pulseAlpha = pulseAlpha.value,
         )
     }
 }

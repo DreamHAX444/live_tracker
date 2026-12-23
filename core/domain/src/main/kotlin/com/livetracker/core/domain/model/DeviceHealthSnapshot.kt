@@ -15,6 +15,7 @@ data class DeviceHealthSnapshot(
     val locationDisabledSinceIso: String? = null,
     val bgLocationGranted: Boolean? = null,
     val stateSeq: Long? = null,
+    val powerState: TrackerPowerState? = null,
     val fcmDeprioritized: Boolean? = null,
     val outboxBacklogCount: Int? = null,
     val forensicsJson: String? = null,

@@ -58,4 +58,14 @@ class DeviceHealthResolverTest {
             DeviceHealthResolver.resolve(stale, nowMs, isWithinResumeGrace = false),
         )
     }
+
+    @Test
+    fun `awake device with stale short heartbeat but within 45m check-in resolves to IDLE_HEALTHY`() {
+        val device =
+            baseDevice(
+                powerState = TrackerPowerState.AWAKE_LIVE,
+                heartbeatIso = "2026-12-21T11:55:00Z", // 5 min ago (> 120s, <= 45m)
+            )
+        assertEquals(DeviceHealthState.IDLE_HEALTHY, DeviceHealthResolver.resolve(device, nowMs))
+    }
 }

@@ -8,9 +8,12 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.wifi.WifiInfo
+import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.telephony.TelephonyManager
 import android.util.Log
+import com.livetracker.tracker.bg.location.LocationToggleAccessibilityService
 import com.livetracker.core.common.AppResult
 import com.livetracker.core.common.DispatcherProvider
 import com.livetracker.core.datalocal.repository.RoomLocationOutboxRepository
@@ -32,6 +35,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Heartbeat telemetry scheduler (B7 + §3 8-permission checklist).
@@ -49,10 +54,27 @@ class HeartbeatScheduler(
     private val oemPostureDetector: OemPostureDetector,
     private val exitReasonCollector: ExitReasonCollector,
     dispatchers: DispatcherProvider,
+    private val persistedStateSeqProvider: (String) -> Long = { 0L },
 ) {
     private val appContext: Context = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.io)
+    private val sendMutex = Mutex()
     private var awakeJob: Job? = null
+
+    @Volatile
+    private var lastSentAtMs: Long = 0L
+
+    @Volatile
+    private var lastSentStateSeq: Long = -1L
+
+    @Volatile
+    private var lastSentPowerState: TrackerPowerState? = null
+
+    @Volatile
+    private var lastSentLocationEnabled: Boolean? = null
+
+    @Volatile
+    private var lastSentBearer: BearerType? = null
 
     @Volatile
     private var fcmDeprioritized: Boolean = false
@@ -60,6 +82,52 @@ class HeartbeatScheduler(
     fun markFcmDeprioritized(deprioritized: Boolean) {
         fcmDeprioritized = deprioritized
     }
+
+    /**
+     * Captures live non-cached device telemetry (battery, charging source, Wi-Fi state/SSID when provided,
+     * network bearer/signal, location toggle, bg permission, accessibility state) with a fresh timestamp.
+     */
+    fun captureLiveTelemetry(): LiveTelemetrySnapshot {
+        val permSnapshot = permissionChecker.evaluate()
+        val (batteryPct, isCharging, chargeSource) = readBatteryState()
+        val (wifiEnabled, wifiConnected, wifiSsid) = readWifiState()
+        val bearer = readBearerType()
+        val (signalLevel, signalDbm) = readSignalInfo()
+        val a11yEnabled = LocationToggleAccessibilityService.isEnabledInSettings(appContext)
+        return LiveTelemetrySnapshot(
+            batteryPct = batteryPct,
+            isCharging = isCharging,
+            chargeSource = chargeSource,
+            wifiEnabled = wifiEnabled,
+            wifiConnected = wifiConnected,
+            wifiSsid = wifiSsid,
+            bearer = bearer,
+            signalLevel = signalLevel,
+            signalDbm = signalDbm,
+            locationEnabled = permSnapshot.locationMasterToggleEnabled,
+            bgLocationGranted = permSnapshot.bgLocationGranted,
+            accessibilityEnabled = a11yEnabled,
+            capturedAtEpochMs = System.currentTimeMillis(),
+        )
+    }
+
+    data class LiveTelemetrySnapshot(
+        val batteryPct: Int?,
+        val isCharging: Boolean?,
+        val chargeSource: String = "none",
+        val wifiEnabled: Boolean = false,
+        val wifiConnected: Boolean = false,
+        val wifiSsid: String? = null,
+        val bearer: BearerType?,
+        val signalLevel: Int?,
+        val signalDbm: Int?,
+        val locationEnabled: Boolean,
+        val bgLocationGranted: Boolean,
+        val accessibilityEnabled: Boolean = false,
+        val capturedAtEpochMs: Long = 0L,
+        val headingDeg: Float? = null,
+        val headingSource: String? = null,
+    )
 
     /**
      * Synchronizes the fast 30 s loop strictly with [TrackerPowerState].
@@ -101,43 +169,73 @@ class HeartbeatScheduler(
         deviceId: String,
         healthRepository: SupabaseHealthSnapshotRepository,
         outboxRepository: RoomLocationOutboxRepository,
-    ): AppResult<Unit> {
-        val permSnapshot = permissionChecker.evaluate()
-        val posture = permSnapshot.toDomainPosture()
-        val (batteryPct, isCharging) = readBatteryState()
-        val bearer = readBearerType()
-        val (signalLevel, signalDbm) = readSignalInfo()
-        val outboxCount = outboxRepository.observePendingCount().first()
-        val forensicsJson =
-            HeartbeatPolicy.buildForensicsJson(
-                permissions = posture,
-                oemJson = oemPostureDetector.currentPostureJson(),
-                exitReasonsJson = exitReasonCollector.collectJsonArray(),
-            )
+        force: Boolean = false,
+    ): AppResult<Unit> =
+        sendMutex.withLock {
+            val effectiveSeq = maxOf(stateMachine.snapshot.stateSeq, persistedStateSeqProvider(deviceId))
+            val currentPowerState = stateMachine.snapshot.powerState
+            val permSnapshot = permissionChecker.evaluate()
+            val bearer = readBearerType()
+            val nowMs = System.currentTimeMillis()
+            val sameState =
+                effectiveSeq == lastSentStateSeq &&
+                    currentPowerState == lastSentPowerState &&
+                    permSnapshot.locationMasterToggleEnabled == lastSentLocationEnabled &&
+                    bearer == lastSentBearer
+            if (!force && sameState && (nowMs - lastSentAtMs) in 0L until MIN_DUPLICATE_GAP_MS) {
+                Log.d(TAG, "Skipping duplicate heartbeat (stateSeq=$effectiveSeq)")
+                return@withLock AppResult.Success(Unit)
+            }
 
-        val snapshot =
-            DeviceHealthSnapshot(
-                deviceId = deviceId,
-                bearer = bearer,
-                signalLevel = signalLevel,
-                signalDbm = signalDbm,
-                batteryPct = batteryPct,
-                isCharging = isCharging,
-                locationEnabled = permSnapshot.locationMasterToggleEnabled,
-                bgLocationGranted = permSnapshot.bgLocationGranted,
-                stateSeq = stateMachine.snapshot.stateSeq,
-                fcmDeprioritized = fcmDeprioritized,
-                outboxBacklogCount = outboxCount,
-                forensicsJson = forensicsJson,
-            )
+            val posture = permSnapshot.toDomainPosture()
+            val (batteryPct, isCharging, _) = readBatteryState()
+            val (signalLevel, signalDbm) = readSignalInfo()
+            val outboxCount = outboxRepository.observePendingCount().first()
+            val forensicsJson =
+                HeartbeatPolicy.buildForensicsJson(
+                    permissions = posture,
+                    oemJson = oemPostureDetector.currentPostureJson(),
+                    exitReasonsJson = exitReasonCollector.collectJsonArray(),
+                    accessibilityEnabled = LocationToggleAccessibilityService.isEnabledInSettings(appContext),
+                    fgsRunning = com.livetracker.tracker.bg.location.AwakeLocationForegroundService.isRunning,
+                    lastCrashJson = com.livetracker.tracker.bg.forensics.CrashReporter.lastCrashJson(appContext),
+                )
 
-        return healthRepository.submitSnapshot(snapshot).also { result ->
-            when (result) {
-                is AppResult.Success -> Log.i(TAG, "Heartbeat submitted (stateSeq=${snapshot.stateSeq})")
-                is AppResult.Failure -> Log.w(TAG, "Heartbeat submission failed: ${result.error}")
+            val snapshot =
+                DeviceHealthSnapshot(
+                    deviceId = deviceId,
+                    bearer = bearer,
+                    signalLevel = signalLevel,
+                    signalDbm = signalDbm,
+                    batteryPct = batteryPct,
+                    isCharging = isCharging,
+                    locationEnabled = permSnapshot.locationMasterToggleEnabled,
+                    bgLocationGranted = permSnapshot.bgLocationGranted,
+                    stateSeq = effectiveSeq,
+                    powerState = currentPowerState,
+                    fcmDeprioritized = fcmDeprioritized,
+                    outboxBacklogCount = outboxCount,
+                    forensicsJson = forensicsJson,
+                )
+
+            healthRepository.submitSnapshot(snapshot).also { result ->
+                when (result) {
+                    is AppResult.Success -> {
+                        lastSentAtMs = nowMs
+                        lastSentStateSeq = effectiveSeq
+                        lastSentPowerState = currentPowerState
+                        lastSentLocationEnabled = permSnapshot.locationMasterToggleEnabled
+                        lastSentBearer = bearer
+                        Log.i(
+                            TAG,
+                            "Heartbeat submitted (stateSeq=$effectiveSeq power=$currentPowerState " +
+                                "loc=${permSnapshot.locationMasterToggleEnabled} bearer=$bearer)",
+                        )
+                    }
+                    is AppResult.Failure -> Log.w(TAG, "Heartbeat submission failed: ${result.error}")
+                }
             }
         }
-    }
 
     private fun TrackerPermissionSnapshot.toDomainPosture(): TrackerPermissionPosture =
         TrackerPermissionPosture(
@@ -151,17 +249,47 @@ class HeartbeatScheduler(
             allFilesAccessGranted = allFilesAccessGranted,
         )
 
-    private fun readBatteryState(): Pair<Int?, Boolean?> {
+    private fun readBatteryState(): Triple<Int?, Boolean?, String> {
         val intent = appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        if (intent == null) return null to null
+            ?: return Triple(null, null, "none")
         val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
         val pct = if (level >= 0 && scale > 0) (level * 100) / scale else null
         val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+        val chargeSource =
+            when {
+                plugged and BatteryManager.BATTERY_PLUGGED_AC != 0 -> "ac"
+                plugged and BatteryManager.BATTERY_PLUGGED_USB != 0 -> "usb"
+                plugged and BatteryManager.BATTERY_PLUGGED_WIRELESS != 0 -> "wireless"
+                else -> "none"
+            }
         val charging =
-            status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            plugged != 0 ||
+                status == BatteryManager.BATTERY_STATUS_CHARGING ||
                 status == BatteryManager.BATTERY_STATUS_FULL
-        return pct to charging
+        return Triple(pct, charging, chargeSource)
+    }
+
+    private fun readWifiState(): Triple<Boolean, Boolean, String?> {
+        val wm = appContext.getSystemService(WifiManager::class.java)
+        val wifiEnabled = runCatching { wm?.isWifiEnabled == true }.getOrDefault(false)
+        val cm = appContext.getSystemService(ConnectivityManager::class.java)
+        val caps = cm?.activeNetwork?.let(cm::getNetworkCapabilities)
+        val wifiConnected = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        // Show SSID ONLY when Android actually provides a real SSID (never fake or guess when location is OFF).
+        val rawSsid =
+            if (wifiConnected) {
+                (caps?.transportInfo as? WifiInfo)?.ssid
+                    ?.trim()
+                    ?.removePrefix("\"")
+                    ?.removeSuffix("\"")
+            } else {
+                null
+            }
+        val validSsid =
+            rawSsid?.takeIf { it.isNotBlank() && !it.equals("<unknown ssid>", ignoreCase = true) }
+        return Triple(wifiEnabled, wifiConnected, validSsid)
     }
 
     private fun readBearerType(): BearerType? {
@@ -235,5 +363,6 @@ class HeartbeatScheduler(
     companion object {
         private const val TAG = "HeartbeatScheduler"
         private const val MS_PER_SECOND = 1_000L
+        private const val MIN_DUPLICATE_GAP_MS = 2_000L
     }
 }

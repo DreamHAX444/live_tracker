@@ -14,4 +14,14 @@ interface DeviceRepository {
         osVersion: String?,
         appVersionCode: Int?,
     ): AppResult<Unit>
+
+    suspend fun deleteDevice(deviceId: String): AppResult<Unit>
+
+    suspend fun autoRegisterTracker(
+        pubkeySha256: String,
+        manufacturer: String?,
+        model: String?,
+        osVersion: String?,
+        appVersionCode: Int?,
+    ): AppResult<String>
 }

@@ -8,6 +8,7 @@ import android.os.Looper
 import android.util.Log
 import com.google.android.gms.location.CurrentLocationRequest
 import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.Granularity
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationServices
@@ -16,6 +17,9 @@ import com.google.android.gms.tasks.CancellationTokenSource
 import com.livetracker.core.domain.model.TrackerPowerState
 import com.livetracker.core.domain.statemachine.TrackerStateSnapshot
 import com.livetracker.tracker.bg.PermissionChecker
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 
 enum class FlpTier {
     SLEEP_STANDBY_BATCH,
@@ -72,15 +76,13 @@ class FlpLocationEngine(
             TrackerPowerState.AWAKE_LIVE,
             TrackerPowerState.MEDIA_ACTIVE,
             -> {
-                val validInterval =
-                    if (liveIntervalMillis == AWAKE_NORMAL_INTERVAL_MILLIS) {
-                        AWAKE_NORMAL_INTERVAL_MILLIS
-                    } else {
-                        AWAKE_FAST_INTERVAL_MILLIS
-                    }
                 LocationRequest
-                    .Builder(Priority.PRIORITY_HIGH_ACCURACY, validInterval)
-                    .setMinUpdateIntervalMillis(validInterval)
+                    .Builder(Priority.PRIORITY_HIGH_ACCURACY, AWAKE_FAST_INTERVAL_MILLIS)
+                    .setMinUpdateIntervalMillis(AWAKE_FAST_INTERVAL_MILLIS)
+                    .setMinUpdateDistanceMeters(0f)
+                    .setWaitForAccurateLocation(false)
+                    .setMaxUpdateDelayMillis(0L)
+                    .setGranularity(Granularity.GRANULARITY_FINE)
                     .build()
             }
         }
@@ -169,7 +171,57 @@ class FlpLocationEngine(
         }
 
     /**
-     * One-Shot Probe tier: requests a single high-accuracy fix on demand.
+     * Fresh-only single-shot request wrapped in an app-imposed timeout.
+     * NEVER accepts a cached fix (`setMaxUpdateAgeMillis(0)` always) and NEVER hangs unbounded.
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun requestFreshFixWithTimeout(
+        priority: Int = Priority.PRIORITY_HIGH_ACCURACY,
+        timeoutMillis: Long = ONE_SHOT_TIMEOUT_MILLIS,
+    ): Location? {
+        val permissions = permissionChecker.evaluate()
+        if (!permissions.accurateLocationGranted || !permissions.locationMasterToggleEnabled) {
+            Log.w(
+                TAG,
+                "Refusing fresh single-shot: fine=${permissions.accurateLocationGranted}, " +
+                    "locationEnabled=${permissions.locationMasterToggleEnabled}",
+            )
+            return null
+        }
+
+        val tokenSource = CancellationTokenSource()
+        val request =
+            CurrentLocationRequest
+                .Builder()
+                .setPriority(priority)
+                .setMaxUpdateAgeMillis(0L)
+                .setDurationMillis(timeoutMillis)
+                .setGranularity(Granularity.GRANULARITY_FINE)
+                .build()
+
+        return try {
+            withTimeoutOrNull(timeoutMillis) {
+                suspendCancellableCoroutine { cont ->
+                    cont.invokeOnCancellation { tokenSource.cancel() }
+                    fusedClient
+                        .getCurrentLocation(request, tokenSource.token)
+                        .addOnSuccessListener { location ->
+                            if (cont.isActive) cont.resume(location)
+                        }.addOnFailureListener { error ->
+                            Log.w(TAG, "getCurrentLocation failed (priority=$priority): ${error.message}", error)
+                            if (cont.isActive) cont.resume(null)
+                        }.addOnCanceledListener {
+                            if (cont.isActive) cont.resume(null)
+                        }
+                }
+            }
+        } finally {
+            tokenSource.cancel()
+        }
+    }
+
+    /**
+     * One-Shot Probe tier: requests a single fresh high-accuracy fix (`maxUpdateAgeMillis = 0`).
      */
     @SuppressLint("MissingPermission")
     fun requestOneShotProbe(
@@ -177,7 +229,7 @@ class FlpLocationEngine(
         onError: (Throwable) -> Unit = { error ->
             Log.w(TAG, "One-shot FLP probe failed", error)
         },
-        maxUpdateAgeMillis: Long = ONE_SHOT_MAX_AGE_MILLIS,
+        maxUpdateAgeMillis: Long = 0L,
         durationMillis: Long = ONE_SHOT_TIMEOUT_MILLIS,
     ): CancellationTokenSource? {
         val permissions = permissionChecker.evaluate()
@@ -196,8 +248,9 @@ class FlpLocationEngine(
             CurrentLocationRequest
                 .Builder()
                 .setPriority(Priority.PRIORITY_HIGH_ACCURACY)
-                .setMaxUpdateAgeMillis(maxUpdateAgeMillis)
+                .setMaxUpdateAgeMillis(0L)
                 .setDurationMillis(durationMillis)
+                .setGranularity(Granularity.GRANULARITY_FINE)
                 .build()
 
         fusedClient
@@ -205,6 +258,49 @@ class FlpLocationEngine(
             .addOnSuccessListener { location -> onLocation(location) }
             .addOnFailureListener { error -> onError(error) }
         return tokenSource
+    }
+
+    /**
+     * Starts high-accuracy live FLP callbacks without requiring an unused sleep PendingIntent.
+     */
+    @SuppressLint("MissingPermission")
+    fun startLiveUpdates(
+        snapshot: TrackerStateSnapshot,
+        liveCallback: LocationCallback,
+        looper: Looper = Looper.getMainLooper(),
+        liveIntervalMillis: Long = AWAKE_FAST_INTERVAL_MILLIS,
+    ): Boolean {
+        val permissions = permissionChecker.evaluate()
+        if (!permissions.accurateLocationGranted || !permissions.locationMasterToggleEnabled) {
+            Log.w(
+                TAG,
+                "Skipping live FLP start for ${snapshot.powerState} (seq=${snapshot.stateSeq}): " +
+                    "fine=${permissions.accurateLocationGranted}, " +
+                    "locationEnabled=${permissions.locationMasterToggleEnabled}",
+            )
+            return false
+        }
+        val request =
+            buildRequestForState(
+                state = snapshot.powerState,
+                liveIntervalMillis = liveIntervalMillis,
+            )
+        fusedClient.removeLocationUpdates(liveCallback)
+        fusedClient.requestLocationUpdates(request, liveCallback, looper)
+        activeTier = FlpTier.AWAKE_LIVE
+        Log.i(
+            TAG,
+            "Started live FLP callback (seq=${snapshot.stateSeq}, interval=${request.intervalMillis}ms)",
+        )
+        return true
+    }
+
+    fun stopLiveUpdates(liveCallback: LocationCallback) {
+        fusedClient.removeLocationUpdates(liveCallback)
+        if (activeTier == FlpTier.AWAKE_LIVE) {
+            activeTier = null
+        }
+        Log.i(TAG, "Stopped live FLP callback")
     }
 
     fun stopAll(
@@ -223,9 +319,9 @@ class FlpLocationEngine(
         const val MIN_SLEEP_BATCH_DELAY_MILLIS: Long = 30L * 60L * 1_000L
         const val DEFAULT_SLEEP_BATCH_DELAY_MILLIS: Long = 30L * 60L * 1_000L
         const val MAX_SLEEP_BATCH_DELAY_MILLIS: Long = 60L * 60L * 1_000L
-        const val AWAKE_FAST_INTERVAL_MILLIS: Long = 3_000L
+        const val AWAKE_FAST_INTERVAL_MILLIS: Long = 5_000L
         const val AWAKE_NORMAL_INTERVAL_MILLIS: Long = 15_000L
-        const val ONE_SHOT_MAX_AGE_MILLIS: Long = 30_000L
-        const val ONE_SHOT_TIMEOUT_MILLIS: Long = 15_000L
+        const val ONE_SHOT_MAX_AGE_MILLIS: Long = 0L
+        const val ONE_SHOT_TIMEOUT_MILLIS: Long = 10_000L
     }
 }

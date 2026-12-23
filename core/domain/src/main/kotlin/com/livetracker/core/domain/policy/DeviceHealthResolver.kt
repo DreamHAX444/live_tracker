@@ -22,16 +22,19 @@ object DeviceHealthResolver {
         isWithinResumeGrace: Boolean = false,
     ): DeviceHealthState {
         val lastHeartbeatMs = parseIsoEpochMillis(device.lastHeartbeatAtIso)
+        if (lastHeartbeatMs == null) {
+            return if (isWithinResumeGrace) DeviceHealthState.IDLE_HEALTHY else DeviceHealthState.OFFLINE_UNKNOWN
+        }
+        val ageState =
+            resolveByAge(
+                powerState = device.powerState,
+                ageMs = (nowEpochMillis - lastHeartbeatMs).coerceAtLeast(0L),
+                isWithinResumeGrace = isWithinResumeGrace,
+            )
         return when {
+            ageState == DeviceHealthState.OFFLINE_UNKNOWN -> DeviceHealthState.OFFLINE_UNKNOWN
             hasDegradedSignal(device) -> DeviceHealthState.DEGRADED
-            lastHeartbeatMs == null ->
-                if (isWithinResumeGrace) DeviceHealthState.IDLE_HEALTHY else DeviceHealthState.OFFLINE_UNKNOWN
-            else ->
-                resolveByAge(
-                    powerState = device.powerState,
-                    ageMs = (nowEpochMillis - lastHeartbeatMs).coerceAtLeast(0L),
-                    isWithinResumeGrace = isWithinResumeGrace,
-                )
+            else -> ageState
         }
     }
 
@@ -46,7 +49,7 @@ object DeviceHealthResolver {
             ->
                 when {
                     ageMs <= AWAKE_STALE_THRESHOLD_MS -> DeviceHealthState.ONLINE_LIVE
-                    isWithinResumeGrace -> DeviceHealthState.IDLE_HEALTHY
+                    ageMs <= SLEEP_CHECKIN_STALE_THRESHOLD_MS || isWithinResumeGrace -> DeviceHealthState.IDLE_HEALTHY
                     else -> DeviceHealthState.OFFLINE_UNKNOWN
                 }
 

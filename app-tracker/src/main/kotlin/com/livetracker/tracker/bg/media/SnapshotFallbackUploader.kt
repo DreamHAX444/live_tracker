@@ -9,6 +9,7 @@ import com.livetracker.core.datasupabase.dto.EphemeralTransferRequestDto
 import com.livetracker.core.datasupabase.repository.SupabaseEphemeralTransferClient
 import java.nio.ByteBuffer
 import java.security.GeneralSecurityException
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
 data class SnapshotUploadReceipt(
@@ -98,7 +99,7 @@ class SnapshotFallbackUploader(
             ephemeralTransferClient.requestSignedUrl(
                 EphemeralTransferRequestDto(
                     deviceId = deviceId,
-                    transferId = "snapshot-$seq",
+                    transferId = UUID.randomUUID().toString(),
                     filename = "snapshot-$seq.enc",
                     mode = "upload",
                     contentLengthBytes = encrypted.size.toLong(),

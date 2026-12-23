@@ -7,17 +7,12 @@ import com.livetracker.core.domain.model.CommandType
 import com.livetracker.core.domain.model.ControllerInstallation
 import com.livetracker.core.domain.model.Device
 import com.livetracker.core.domain.model.DeviceCommand
-import com.livetracker.core.domain.model.EnrollmentRequest
-import com.livetracker.core.domain.model.EnrollmentRequestResult
-import com.livetracker.core.domain.model.EnrollmentStatusResult
-import com.livetracker.core.domain.model.EnrollmentWindow
 import com.livetracker.core.domain.model.MediaSession
 import com.livetracker.core.domain.model.MediaSessionStatus
 import com.livetracker.core.domain.model.MediaSessionType
 import com.livetracker.core.domain.repository.CommandRepository
 import com.livetracker.core.domain.repository.DeviceRepository
 import com.livetracker.core.domain.repository.DiagnosticsInventoryRepository
-import com.livetracker.core.domain.repository.EnrollmentRepository
 import com.livetracker.core.domain.repository.MediaSessionRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -69,15 +64,28 @@ class DiagnosticsViewModelTest {
                                 osVersion: String?,
                                 appVersionCode: Int?,
                             ): AppResult<Unit> = AppResult.Success(Unit)
+
+                            override suspend fun deleteDevice(deviceId: String): AppResult<Unit> {
+                                queried = true
+                                return AppResult.Success(Unit)
+                            }
+
+                            override suspend fun autoRegisterTracker(
+                                pubkeySha256: String,
+                                manufacturer: String?,
+                                model: String?,
+                                osVersion: String?,
+                                appVersionCode: Int?,
+                            ): AppResult<String> = AppResult.Success("dev-1")
                         },
                     healthSnapshotRepository = null,
                     commandRepository = null,
                     mediaSessionRepository = null,
                     inventoryRepository = null,
-                    enrollmentRepository = null,
                 )
 
             vm.bindRoleAndLoad(isOwner = false)
+            vm.deleteDevice("dev-1")
             advanceUntilIdle()
             assertFalse(vm.state.value.isOwner)
             assertFalse(queried)
@@ -99,7 +107,6 @@ class DiagnosticsViewModelTest {
                     commandRepository = fakeCommandRepo(),
                     mediaSessionRepository = fakeMediaRepo(ended),
                     inventoryRepository = fakeInventoryRepo(revoked),
-                    enrollmentRepository = fakeEnrollmentRepo(),
                 )
 
             vm.bindRoleAndLoad(isOwner = true)
@@ -142,7 +149,6 @@ class DiagnosticsViewModelTest {
                     commandRepository = null,
                     mediaSessionRepository = null,
                     inventoryRepository = failInventory,
-                    enrollmentRepository = null,
                 )
 
             vm.bindRoleAndLoad(isOwner = true)
@@ -151,6 +157,79 @@ class DiagnosticsViewModelTest {
                 vm.state.value.errorMessage
                     ?.contains("Installations:") == true,
             )
+        }
+
+    @Test
+    fun `owner delete removes target device only and invokes callback`() =
+        runTest {
+            val deleted = mutableListOf<String>()
+            val callbackIds = mutableListOf<String>()
+            val vm =
+                DiagnosticsViewModel(
+                    deviceRepository =
+                        object : DeviceRepository {
+                            override suspend fun listDevices(): AppResult<List<Device>> =
+                                AppResult.Success(
+                                    listOf(
+                                        Device(
+                                            id = "dev-1",
+                                            ownerUserId = "owner-1",
+                                            authUserId = "anon-1",
+                                            label = "Orphan",
+                                        ),
+                                        Device(
+                                            id = "dev-2",
+                                            ownerUserId = "owner-1",
+                                            authUserId = "anon-2",
+                                            label = "Live",
+                                        ),
+                                    ),
+                                )
+
+                            @Suppress("MaxLineLength")
+                            override suspend fun getDevice(deviceId: String): AppResult<Device?> = AppResult.Success(null)
+
+                            override suspend fun updatePosture(
+                                manufacturer: String?,
+                                model: String?,
+                                osVersion: String?,
+                                appVersionCode: Int?,
+                            ): AppResult<Unit> = AppResult.Success(Unit)
+
+                            override suspend fun deleteDevice(deviceId: String): AppResult<Unit> {
+                                deleted += deviceId
+                                return AppResult.Success(Unit)
+                            }
+
+                            override suspend fun autoRegisterTracker(
+                                pubkeySha256: String,
+                                manufacturer: String?,
+                                model: String?,
+                                osVersion: String?,
+                                appVersionCode: Int?,
+                            ): AppResult<String> = AppResult.Success("dev-1")
+                        },
+                    healthSnapshotRepository = null,
+                    commandRepository = null,
+                    mediaSessionRepository = null,
+                    inventoryRepository = null,
+                )
+
+            vm.bindRoleAndLoad(isOwner = true)
+            advanceUntilIdle()
+            assertEquals(2, vm.state.value.deviceCards.size)
+
+            vm.deleteDevice("dev-1") { callbackIds += it }
+            advanceUntilIdle()
+
+            assertEquals(listOf("dev-1"), deleted)
+            assertEquals(listOf("dev-1"), callbackIds)
+            assertEquals(
+                listOf("dev-2"),
+                vm.state.value.deviceCards
+                    .map { it.device.id },
+            )
+            assertEquals("dev-2", vm.state.value.selectedDeviceId)
         }
 
     private fun fakeDeviceRepo() =
@@ -177,6 +256,16 @@ class DiagnosticsViewModelTest {
                 osVersion: String?,
                 appVersionCode: Int?,
             ): AppResult<Unit> = AppResult.Success(Unit)
+
+            override suspend fun deleteDevice(deviceId: String): AppResult<Unit> = AppResult.Success(Unit)
+
+            override suspend fun autoRegisterTracker(
+                pubkeySha256: String,
+                manufacturer: String?,
+                model: String?,
+                osVersion: String?,
+                appVersionCode: Int?,
+            ): AppResult<String> = AppResult.Success("dev-1")
         }
 
     private fun fakeCommandRepo() =
@@ -261,46 +350,5 @@ class DiagnosticsViewModelTest {
                 revoked += controllerId
                 return AppResult.Success(Unit)
             }
-        }
-
-    private fun fakeEnrollmentRepo() =
-        object : EnrollmentRepository {
-            override suspend fun listWindows(): AppResult<List<EnrollmentWindow>> = AppResult.Success(emptyList())
-
-            override suspend fun listRequests(): AppResult<List<EnrollmentRequest>> = AppResult.Success(emptyList())
-
-            override suspend fun openWindow(
-                durationSeconds: Int,
-                maxDevices: Int,
-            ): AppResult<EnrollmentWindow> =
-                AppResult.Success(
-                    EnrollmentWindow(
-                        id = "win-1",
-                        openedAtIso = "2026-12-21T03:00:00Z",
-                        expiresAtIso = "2026-12-21T03:10:00Z",
-                        maxDevices = maxDevices,
-                        approvedCount = 0,
-                    ),
-                )
-
-            override suspend fun closeWindow(windowId: String): AppResult<Unit> = AppResult.Success(Unit)
-
-            override suspend fun requestEnrollment(
-                pubkeySha256: String,
-                manufacturer: String?,
-                model: String?,
-                osVersion: String?,
-                appVersionCode: Int?,
-            ): AppResult<EnrollmentRequestResult> = error("unused")
-
-            override suspend fun getMyStatus(): AppResult<EnrollmentStatusResult> = error("unused")
-
-            override suspend fun approveRequest(
-                requestId: String,
-                label: String,
-                rebindDeviceId: String?,
-            ): AppResult<String> = AppResult.Success("dev-new")
-
-            override suspend fun rejectRequest(requestId: String): AppResult<Unit> = AppResult.Success(Unit)
         }
 }

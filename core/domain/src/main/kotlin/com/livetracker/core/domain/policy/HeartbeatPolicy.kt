@@ -33,6 +33,9 @@ object HeartbeatPolicy {
         permissions: TrackerPermissionPosture,
         oemJson: String? = null,
         exitReasonsJson: String? = null,
+        accessibilityEnabled: Boolean? = null,
+        fgsRunning: Boolean? = null,
+        lastCrashJson: String? = null,
     ): String {
         val parts = mutableListOf<String>()
         parts.add("\"${TrackerPermissionPosture.FORENSICS_KEY}\":${permissions.toJsonObjectString()}")
@@ -41,6 +44,15 @@ object HeartbeatPolicy {
         }
         if (!exitReasonsJson.isNullOrBlank()) {
             parts.add("\"exit_reasons\":$exitReasonsJson")
+        }
+        if (accessibilityEnabled != null) {
+            parts.add("\"accessibility_enabled\":$accessibilityEnabled")
+        }
+        if (fgsRunning != null) {
+            parts.add("\"fgs_running\":$fgsRunning")
+        }
+        if (!lastCrashJson.isNullOrBlank()) {
+            parts.add("\"last_crash\":$lastCrashJson")
         }
         return parts.joinToString(prefix = "{", postfix = "}", separator = ",")
     }

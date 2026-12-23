@@ -7,4 +7,12 @@ interface DiagnosticsInventoryRepository {
     suspend fun listInstallations(): AppResult<List<ControllerInstallation>>
 
     suspend fun revokeInstallation(controllerId: String): AppResult<Unit>
+
+    suspend fun ensureCurrentInstallation(
+        controllerId: String,
+        userId: String,
+        deviceModel: String?,
+        osVersion: String?,
+        appVersionCode: Int?,
+    ): AppResult<Unit> = AppResult.Success(Unit)
 }

@@ -82,6 +82,11 @@ class PinLockManager(
 
     suspend fun isPinConfigured(): Boolean = readStatus() is PinStatus.Configured
 
+    suspend fun clearForLogout() {
+        pinStore.clear()
+        cameraCacheRepository.purgeAll()
+    }
+
     suspend fun currentRemainingLockoutMillis(): Long {
         val record = pinStore.read()
         val state =

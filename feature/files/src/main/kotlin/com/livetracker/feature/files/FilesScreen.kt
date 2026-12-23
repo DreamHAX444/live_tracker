@@ -158,12 +158,12 @@ fun FilesScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        text = "No files loaded yet",
+                        text = "No files found on this device",
                         style = MaterialTheme.typography.titleSmall,
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Recent-first 50/page off-main-thread browse · 64 KB .part + SHA-256",
+                        text = "Note: remote tracker browsing is not wired yet (local view only).",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

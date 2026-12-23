@@ -21,19 +21,27 @@ interface ControllerSettingsStore {
 
 @Serializable
 data class PersistedControllerSettings(
-    val mapStyleName: String = MapStyleOption.OPEN_FREE_MAP.name,
+    val mapStyleName: String = MapStyleOption.OPEN_FREE_MAP_DARK.name,
     val distanceUnitName: String = DistanceUnit.METRIC.name,
     val locationOffAlertsEnabled: Boolean = true,
+    val deviceLabelOverrides: Map<String, String> = emptyMap(),
+    val isDeviceCardCollapsed: Boolean = false,
+    val themeModeName: String = AppThemeMode.DARK.name,
 ) {
     fun toDomain(): ControllerSettings =
         ControllerSettings(
             mapStyle =
                 MapStyleOption.entries.firstOrNull { it.name == mapStyleName }
-                    ?: MapStyleOption.OPEN_FREE_MAP,
+                    ?: MapStyleOption.OPEN_FREE_MAP_DARK,
             distanceUnit =
                 DistanceUnit.entries.firstOrNull { it.name == distanceUnitName }
                     ?: DistanceUnit.METRIC,
             locationOffAlertsEnabled = locationOffAlertsEnabled,
+            deviceLabelOverrides = deviceLabelOverrides,
+            isDeviceCardCollapsed = isDeviceCardCollapsed,
+            themeMode =
+                AppThemeMode.entries.firstOrNull { it.name == themeModeName }
+                    ?: AppThemeMode.DARK,
         )
 
     companion object {
@@ -42,6 +50,9 @@ data class PersistedControllerSettings(
                 mapStyleName = settings.mapStyle.name,
                 distanceUnitName = settings.distanceUnit.name,
                 locationOffAlertsEnabled = settings.locationOffAlertsEnabled,
+                deviceLabelOverrides = settings.deviceLabelOverrides,
+                isDeviceCardCollapsed = settings.isDeviceCardCollapsed,
+                themeModeName = settings.themeMode.name,
             )
     }
 }

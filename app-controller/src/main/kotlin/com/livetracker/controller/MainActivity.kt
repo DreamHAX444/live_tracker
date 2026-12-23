@@ -1,6 +1,8 @@
 package com.livetracker.controller
 
+import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -10,12 +12,18 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
+import com.google.firebase.messaging.FirebaseMessaging
+import com.livetracker.controller.di.ControllerRegistrationServices
+import com.livetracker.controller.wake.WakeCountdownController
 import com.livetracker.core.common.AppResult
 import com.livetracker.core.common.toUserMessage
 import com.livetracker.core.designsystem.theme.TraceTheme
@@ -31,6 +39,7 @@ import com.livetracker.feature.diagnostics.DiagnosticsViewModel
 import com.livetracker.feature.files.FilesScreen
 import com.livetracker.feature.files.FilesViewModel
 import com.livetracker.feature.files.LocalMediaStoreBrowser
+import com.livetracker.feature.map.ControllerIdProvider
 import com.livetracker.feature.map.MapShellHost
 import com.livetracker.feature.map.MapViewModel
 import com.livetracker.feature.media.MediaScreen
@@ -39,6 +48,9 @@ import com.livetracker.feature.updates.UpdatesScreen
 import com.livetracker.feature.updates.UpdatesViewModel
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import javax.inject.Inject
+import kotlin.coroutines.resume
 
 /**
  * Controller main activity (C2/C7).
@@ -46,11 +58,18 @@ import kotlinx.coroutines.launch
  */
 @AndroidEntryPoint
 class MainActivity : FragmentActivity() {
+    @Inject lateinit var controllerIdProvider: ControllerIdProvider
+
+    @Inject lateinit var registrationServices: ControllerRegistrationServices
+
+    @Inject lateinit var wakeCountdownController: WakeCountdownController
+
     private val googleSignIn = GoogleCredentialSignIn()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        hideSystemBars()
         // Apply FLAG_SECURE before first frame so cold start into lock/setup never leaks to Recents.
         window.setFlags(
             WindowManager.LayoutParams.FLAG_SECURE,
@@ -88,9 +107,80 @@ class MainActivity : FragmentActivity() {
                     },
                     onRetryPostPin = viewModel::retryPostPinLoad,
                     unlockedContent = { unlocked ->
-                        UnlockedMapRoute(profile = unlocked.profile)
+                        val controllerId = remember { controllerIdProvider.getOrCreateId() }
+                        LaunchedEffect(unlocked.profile.id, controllerId) {
+                            registerControllerInstallationAndFcm(unlocked.profile.id, controllerId)
+                        }
+                        UnlockedMapRoute(
+                            profile = unlocked.profile,
+                            controllerId = controllerId,
+                            wakeCountdownController = wakeCountdownController,
+                            onThemeChanged = { mode ->
+                                val isLight = mode == com.livetracker.feature.map.AppThemeMode.LIGHT
+                                WindowCompat.getInsetsController(window, window.decorView).apply {
+                                    isAppearanceLightStatusBars = isLight
+                                    isAppearanceLightNavigationBars = isLight
+                                }
+                            },
+                            onLogout = { viewModel.signOut() },
+                        )
                     },
                 )
+            }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            hideSystemBars()
+        }
+    }
+
+    private fun hideSystemBars() {
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    private suspend fun registerControllerInstallationAndFcm(
+        userId: String,
+        controllerId: String,
+    ) {
+        val inv = registrationServices.inventoryRepository ?: return
+        when (
+            val res =
+                inv.ensureCurrentInstallation(
+                    controllerId = controllerId,
+                    userId = userId,
+                    deviceModel = Build.MODEL,
+                    osVersion = Build.VERSION.RELEASE,
+                    appVersionCode = BuildConfig.VERSION_CODE,
+                )
+        ) {
+            is AppResult.Success -> Log.i("MainActivity", "Ensured controller installation $controllerId")
+            is AppResult.Failure -> {
+                Log.w("MainActivity", "ensureCurrentInstallation failed: ${res.error}")
+                return
+            }
+        }
+        val token =
+            runCatching {
+                suspendCancellableCoroutine { cont ->
+                    FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
+                        if (cont.isActive) {
+                            cont.resume(if (task.isSuccessful) task.result else null)
+                        }
+                    }
+                }
+            }.getOrNull()
+        if (!token.isNullOrBlank()) {
+            registrationServices.pushTokenRegistrar?.let { registrar ->
+                when (val reg = registrar.register(controllerId, token)) {
+                    is AppResult.Success -> Log.i("MainActivity", "Registered controller FCM token")
+                    is AppResult.Failure -> Log.w("MainActivity", "Controller FCM token failed: ${reg.error}")
+                }
             }
         }
     }
@@ -118,15 +208,35 @@ class MainActivity : FragmentActivity() {
 
 @Suppress("FunctionNaming", "LongMethod")
 @androidx.compose.runtime.Composable
-private fun UnlockedMapRoute(profile: com.livetracker.core.domain.model.UserProfile) {
+private fun UnlockedMapRoute(
+    profile: com.livetracker.core.domain.model.UserProfile,
+    controllerId: String,
+    wakeCountdownController: WakeCountdownController,
+    onThemeChanged: (com.livetracker.feature.map.AppThemeMode) -> Unit,
+    onLogout: () -> Unit,
+) {
     val mapViewModel: MapViewModel = hiltViewModel()
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, mapViewModel) {
+    DisposableEffect(lifecycleOwner, mapViewModel, wakeCountdownController) {
         val observer =
             LifecycleEventObserver { _, event ->
                 when (event) {
-                    Lifecycle.Event.ON_START -> mapViewModel.onHostStart()
-                    Lifecycle.Event.ON_STOP -> mapViewModel.onHostStop()
+                    Lifecycle.Event.ON_START -> {
+                        wakeCountdownController.onAppForegrounded()
+                        mapViewModel.onHostStart()
+                    }
+                    Lifecycle.Event.ON_STOP -> {
+                        val uiState = mapViewModel.state.value
+                        val selected = uiState.selectedDevice
+                        if (selected?.isEffectivelyAwake == true) {
+                            wakeCountdownController.onAppBackgrounded(
+                                deviceId = selected.device.id,
+                                deviceName = selected.device.label,
+                                controllerId = controllerId,
+                            )
+                        }
+                        mapViewModel.onHostStop()
+                    }
                     else -> Unit
                 }
             }
@@ -138,6 +248,10 @@ private fun UnlockedMapRoute(profile: com.livetracker.core.domain.model.UserProf
     MapShellHost(
         viewModel = mapViewModel,
         activeUser = profile,
+        appVersionLabel = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+        appVersionCode = BuildConfig.VERSION_CODE,
+        onThemeChanged = onThemeChanged,
+        onLogout = onLogout,
         mediaRouteContent = { deviceId, routeMode, onBack ->
             val mediaViewModel: MediaViewModel = hiltViewModel()
             val mediaState by mediaViewModel.state.collectAsState()
@@ -146,10 +260,10 @@ private fun UnlockedMapRoute(profile: com.livetracker.core.domain.model.UserProf
                     MediaRouteMode.CAMERA -> MediaViewerMode.AUDIO_AND_VIDEO
                     MediaRouteMode.MIC -> MediaViewerMode.AUDIO_ONLY
                 }
-            LaunchedEffect(deviceId, viewerMode, profile.id) {
+            LaunchedEffect(deviceId, viewerMode, controllerId) {
                 mediaViewModel.start(
                     deviceId = deviceId,
-                    controllerId = profile.id,
+                    controllerId = controllerId,
                     mode = viewerMode,
                     isOwner = profile.role == UserRole.OWNER,
                 )
@@ -206,7 +320,7 @@ private fun UnlockedMapRoute(profile: com.livetracker.core.domain.model.UserProf
                 onBack = onBack,
             )
         },
-        diagnosticsRouteContent = { onOpenMedia, onBack ->
+        diagnosticsRouteContent = { onOpenMedia, onDeviceDeleted, onBack ->
             val diagViewModel: DiagnosticsViewModel = hiltViewModel()
             val diagState by diagViewModel.state.collectAsState()
             LaunchedEffect(profile.id, profile.role) {
@@ -223,10 +337,9 @@ private fun UnlockedMapRoute(profile: com.livetracker.core.domain.model.UserProf
                         onOpenMedia(deviceId)
                     }
                 },
-                onOpenEnrollmentWindow = { diagViewModel.openEnrollmentWindow() },
-                onCloseEnrollmentWindow = diagViewModel::closeEnrollmentWindow,
-                onApproveRequest = diagViewModel::approveEnrollmentRequest,
-                onRejectRequest = diagViewModel::rejectEnrollmentRequest,
+                onDeleteDevice = { deviceId ->
+                    diagViewModel.deleteDevice(deviceId = deviceId, onDeleted = onDeviceDeleted)
+                },
                 onDismissBanner = diagViewModel::dismissBanner,
                 onBack = onBack,
             )
@@ -235,13 +348,21 @@ private fun UnlockedMapRoute(profile: com.livetracker.core.domain.model.UserProf
             val updatesViewModel: UpdatesViewModel = hiltViewModel()
             val updatesState by updatesViewModel.state.collectAsState()
             LaunchedEffect(profile.id, profile.role) {
-                updatesViewModel.bindRoleAndLoad(isOwner = profile.role == UserRole.OWNER)
+                updatesViewModel.bindRoleAndLoad(
+                    isOwner = profile.role == UserRole.OWNER,
+                    installedControllerVersionCode = BuildConfig.VERSION_CODE,
+                    installedControllerVersionName = BuildConfig.VERSION_NAME,
+                    isControllerDebugBuild = BuildConfig.DEBUG,
+                )
             }
             UpdatesScreen(
                 state = updatesState,
                 onRefresh = updatesViewModel::load,
                 onInstallControllerRelease = updatesViewModel::installControllerRelease,
+                onCancelSelfUpdate = updatesViewModel::cancelSelfUpdate,
                 onSendTrackerUpdate = updatesViewModel::sendTrackerUpdate,
+                onPermissionEvent = updatesViewModel::logPermissionEvent,
+                onPermissionBlocked = updatesViewModel::reportBlockedSelfUpdate,
                 onDismissBanner = updatesViewModel::dismissBanner,
                 onBack = onBack,
             )

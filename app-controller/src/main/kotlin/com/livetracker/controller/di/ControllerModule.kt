@@ -19,7 +19,6 @@ import com.livetracker.core.datasupabase.realtime.PrivateBroadcastClient
 import com.livetracker.core.datasupabase.repository.SupabaseCommandRepository
 import com.livetracker.core.datasupabase.repository.SupabaseDeviceRepository
 import com.livetracker.core.datasupabase.repository.SupabaseDiagnosticsInventoryRepository
-import com.livetracker.core.datasupabase.repository.SupabaseEnrollmentRepository
 import com.livetracker.core.datasupabase.repository.SupabaseEphemeralTransferClient
 import com.livetracker.core.datasupabase.repository.SupabaseHealthSnapshotRepository
 import com.livetracker.core.datasupabase.repository.SupabaseLeaseRepository
@@ -31,7 +30,6 @@ import com.livetracker.core.domain.repository.CameraCacheRepository
 import com.livetracker.core.domain.repository.CommandRepository
 import com.livetracker.core.domain.repository.DeviceRepository
 import com.livetracker.core.domain.repository.DiagnosticsInventoryRepository
-import com.livetracker.core.domain.repository.EnrollmentRepository
 import com.livetracker.core.domain.repository.HealthSnapshotRepository
 import com.livetracker.core.domain.repository.LeaseRepository
 import com.livetracker.core.domain.repository.MediaSessionRepository
@@ -40,6 +38,7 @@ import com.livetracker.core.domain.repository.RealtimeBroadcastRepository
 import com.livetracker.core.domain.repository.TokenStore
 import com.livetracker.core.domain.repository.UpdatesRepository
 import com.livetracker.core.domain.update.ReleaseVerifier
+import com.livetracker.feature.auth.ControllerPushTokenRegistrar
 import com.livetracker.feature.auth.PinLockManager
 import com.livetracker.feature.auth.PinStore
 import com.livetracker.feature.files.BlockedDriveRelayClient
@@ -244,12 +243,19 @@ object ControllerModule {
 
     @Provides
     @Singleton
-    fun provideEnrollmentRepository(c: SupabaseClient?): EnrollmentRepository? = c?.let(::SupabaseEnrollmentRepository)
+    fun provideDiagnosticsInventoryRepository(client: SupabaseClient?): DiagnosticsInventoryRepository? =
+        client?.let(::SupabaseDiagnosticsInventoryRepository)
 
     @Provides
     @Singleton
-    fun provideDiagnosticsInventoryRepository(client: SupabaseClient?): DiagnosticsInventoryRepository? =
-        client?.let(::SupabaseDiagnosticsInventoryRepository)
+    fun provideControllerServices(
+        inventoryRepository: DiagnosticsInventoryRepository?,
+        deviceRepository: SupabaseDeviceRepository?,
+    ): ControllerRegistrationServices =
+        ControllerRegistrationServices(
+            inventoryRepository = inventoryRepository,
+            pushTokenRegistrar = deviceRepository?.let(::ControllerPushTokenRegistrar),
+        )
 
     @Provides
     @Singleton
@@ -272,6 +278,14 @@ object ControllerModule {
             installerRunner = StockPackageInstallerRunner(context),
             canSilentSelfUpdate = { apkFile -> canControllerSilentSelfUpdate(context, apkFile) },
         )
+
+    @Provides
+    @Singleton
+    fun provideWakeServices(
+        commandRepository: CommandRepository?,
+        leaseRepository: LeaseRepository?,
+        deviceRepository: DeviceRepository?,
+    ): ControllerWakeServices = ControllerWakeServices(commandRepository, leaseRepository, deviceRepository)
 
     private const val UPDATE_WITHOUT_USER_ACTION = "android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION"
     private const val MIN_TARGET_SDK_FLOOR = 24
@@ -308,3 +322,14 @@ object ControllerModule {
             meetsTargetSdkFloor
     }
 }
+
+class ControllerRegistrationServices(
+    val inventoryRepository: DiagnosticsInventoryRepository?,
+    val pushTokenRegistrar: ControllerPushTokenRegistrar?,
+)
+
+class ControllerWakeServices(
+    val commandRepository: CommandRepository?,
+    val leaseRepository: LeaseRepository?,
+    val deviceRepository: DeviceRepository?,
+)

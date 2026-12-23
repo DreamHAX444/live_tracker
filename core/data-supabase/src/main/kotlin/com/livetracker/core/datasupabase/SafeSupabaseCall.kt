@@ -44,16 +44,38 @@ internal fun mapDomainErrorCode(
 
 private fun mapRestException(rest: RestException): AppError =
     when (rest.statusCode) {
-        HTTP_UNAUTHORIZED -> AppError.Unauthenticated(message = rest.message)
+        HTTP_UNAUTHORIZED -> AppError.Unauthenticated(message = sanitizeErrorMessage(rest.message))
         HTTP_FORBIDDEN ->
             AppError.Forbidden(
                 code = rest.error.ifBlank { "FORBIDDEN" },
-                message = rest.description ?: rest.message,
+                message = sanitizeErrorMessage(rest.description ?: rest.message),
             )
         HTTP_TOO_MANY_REQUESTS -> AppError.RateLimited(code = rest.error.ifBlank { "RATE_LIMITED" })
         else ->
             AppError.DomainConflict(
                 code = rest.error.ifBlank { "HTTP_${rest.statusCode}" },
-                message = rest.description ?: rest.message,
+                message = sanitizeErrorMessage(rest.description ?: rest.message),
             )
     }
+
+internal fun sanitizeErrorMessage(raw: String?): String? {
+    if (raw.isNullOrBlank()) return null
+    val cleaned =
+        raw
+            .lineSequence()
+            .map { it.trim() }
+            .filterNot { line ->
+                line.isEmpty() ||
+                    line.startsWith("URL:", ignoreCase = true) ||
+                    line.startsWith("Headers:", ignoreCase = true) ||
+                    line.startsWith("Http Method:", ignoreCase = true) ||
+                    line.startsWith("Hint: null", ignoreCase = true) ||
+                    line.startsWith("Details: null", ignoreCase = true)
+            }.joinToString(" ")
+            .replace(Regex("""\b(Hint|Details)\s*[:=]\s*null\b""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s{2,}"""), " ")
+            .trim()
+            .trimEnd(',', ';', ':')
+            .trim()
+    return cleaned.takeIf { it.isNotBlank() }
+}

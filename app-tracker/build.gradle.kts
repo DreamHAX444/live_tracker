@@ -35,8 +35,8 @@ android {
 
     defaultConfig {
         applicationId = "com.livetracker.tracker"
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
         buildConfigField("String", "SUPABASE_URL", localPropAsBuildConfigString("SUPABASE_URL"))
         buildConfigField(
             "String",

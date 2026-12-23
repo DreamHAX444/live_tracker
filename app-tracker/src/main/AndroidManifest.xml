@@ -5,6 +5,7 @@
     <!-- Network & background location (zero POST_NOTIFICATIONS, zero excluded permissions) -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.READ_BASIC_PHONE_STATE" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
@@ -65,6 +66,19 @@
             android:process=":bg"
             tools:replace="android:process" />
 
+        <!-- B4: Bind FirebaseInstanceIdReceiver directly to :bg so FCM broadcasts arrive where BgGraph lives. -->
+        <receiver
+            android:name="com.google.firebase.iid.FirebaseInstanceIdReceiver"
+            android:process=":bg"
+            tools:replace="android:process" />
+
+        <!-- Option A (user-approved): silent location FGS ONLY while AWAKE_LIVE; stops on SLEEP_STANDBY. -->
+        <service
+            android:name=".bg.location.AwakeLocationForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="location"
+            android:process=":bg" />
+
         <!-- B4: Data-only FCM HTTP v1 receiver bound to :bg (zero notifications posted). -->
         <service
             android:name=".bg.fcm.TraceFirebaseMessagingService"
@@ -88,6 +102,40 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- B15: Non-exported receiver for stock PackageInstaller session callbacks. -->
+        <receiver
+            android:name=".bg.update.TrackerInstallResultReceiver"
+            android:exported="false"
+            android:process=":bg">
+            <intent-filter>
+                <action android:name="com.livetracker.tracker.ACTION_INSTALL_RESULT" />
+            </intent-filter>
+        </receiver>
+
+        <!-- One-time user-enabled AccessibilityService for automatic remote location_on toggle. -->
+        <service
+            android:name=".bg.location.LocationToggleAccessibilityService"
+            android:exported="false"
+            android:label="@string/location_toggle_a11y_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:process=":bg">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/location_toggle_accessibility" />
+        </service>
+
+        <!-- Honest 1-tap SettingsClient fallback dialog shown only when Accessibility is disabled. -->
+        <activity
+            android:name=".bg.location.LocationEnablePromptActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:process=":bg"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
     </application>
 

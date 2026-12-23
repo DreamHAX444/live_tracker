@@ -3,26 +3,36 @@ package com.livetracker.feature.map
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.graphics.Path
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.livetracker.core.designsystem.component.DeviceStateShape
-import com.livetracker.core.designsystem.component.resolveDeviceStateSpec
-import com.livetracker.core.designsystem.theme.TraceTokens
+import com.livetracker.core.domain.location.GeoPosition
 import com.livetracker.core.domain.model.DeviceHealthState
+import kotlinx.coroutines.delay
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
+import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
@@ -34,21 +44,26 @@ import java.util.logging.Logger
 
 private const val DEVICES_SOURCE_ID = "trace-devices-source"
 private const val DEVICES_LAYER_ID = "trace-devices-layer"
+private const val PULSE_SOURCE_ID = "trace-wake-pulse-source"
+private const val PULSE_LAYER_ID = "trace-wake-pulse-layer"
 private const val ICON_PROP = "icon_key"
 private const val LABEL_PROP = "label"
-private const val MARKER_SIZE_PX = 56
-private const val MARKER_CROSS_INSET_PX = 8f
-private const val MARKER_CROSS_STROKE_PX = 6f
-private const val DEFAULT_ZOOM = 13.0
+private const val BEARING_PROP = "bearing_deg"
+private const val MARKER_SIZE_PX = 64
+private const val DEFAULT_ZOOM = 13.8
+private const val SLEEP_ZOOM_OFFSET = 1.1
 private const val ICON_SIZE_SCALE = 0.85f
-private const val DEFAULT_LAT = 23.8103
-private const val DEFAULT_LNG = 90.4125
+private const val DEFAULT_LAT = 23.4706
+private const val DEFAULT_LNG = 91.1679
+private const val FLEET_BOUNDS_PADDING_PX = 160
+private const val WAKE_PULSE_DURATION_MS = 450L
 
 /**
  * Persistent full-screen MapLibre Native (`android-sdk-opengl` 13.8.0) surface.
- * Uses free OpenFreeMap / VersaTiles styles — zero API key, zero billing.
+ * Uses free OpenFreeMap Dark style with smooth 60fps marker gliding, noise/jump filtering,
+ * shortest-way bearing rotation, follow mode with instant gesture cancel, and eased camera fly-to.
  */
-@Suppress("FunctionNaming")
+@Suppress("FunctionNaming", "LongParameterList", "LongMethod")
 @Composable
 fun MapLibreSurface(
     devices: List<MapDeviceItem>,
@@ -56,20 +71,245 @@ fun MapLibreSurface(
     styleOption: MapStyleOption,
     isWithinResumeGrace: Boolean,
     modifier: Modifier = Modifier,
+    themeMode: AppThemeMode = AppThemeMode.DARK,
+    isFollowing: Boolean = false,
+    recenterRequestId: Int = 0,
+    fitFleetRequestId: Int = 0,
+    wakePulseRequestId: Int = 0,
+    sleepCameraRequestId: Int = 0,
+    onUserPanGesture: () -> Unit = {},
     onMarkerClick: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
+    val reducedMotion = LocalMotionPrefs.current.reducedMotion
     val logger = remember { Logger.getLogger("MapLibreSurface") }
 
-    remember(context) {
-        MapLibre.getInstance(context)
-    }
+    val latestDevices by rememberUpdatedState(devices)
+    val latestGrace by rememberUpdatedState(isWithinResumeGrace)
+    val latestFollowing by rememberUpdatedState(isFollowing)
+    val latestOnUserPan by rememberUpdatedState(onUserPanGesture)
+    val latestOnMarkerClick by rememberUpdatedState(onMarkerClick)
 
-    val mapView = remember { MapView(context) }
+    remember(context) { MapLibre.getInstance(context) }
+
+    val initialBgArgb = SettingsTokens.colorsFor(themeMode).background.toArgb()
+    val mapView = remember { MapView(context).apply { setBackgroundColor(initialBgArgb) } }
     val mapHolder = remember { arrayOfNulls<MapLibreMap>(1) }
     val loadedStyleUrl = remember { arrayOfNulls<String>(1) }
+    val activeStyleGen = remember { intArrayOf(0) }
     val lastCenteredDeviceId = remember { arrayOfNulls<String>(1) }
+    val markerTracker = remember { LiveMarkerTracker() }
+    var glideTrigger by remember { mutableIntStateOf(0) }
+    var isMapReady by remember { mutableStateOf(false) }
+    var isStyleReady by remember { mutableStateOf(false) }
+
     MapLifecycleEffect(mapView)
+
+    // Feed incoming raw fixes into LiveMarkerTracker (noise + 2-fix jump filter + mid-glide continue).
+    val fixesSignature =
+        devices.map { item ->
+            val raw = item.latestRawFix ?: item.position
+            Triple(item.device.id, raw?.lat, raw?.lng) to (raw?.bearingDeg to raw?.recordedAtEpochMillis)
+        }
+    LaunchedEffect(fixesSignature, reducedMotion) {
+        val nowNanos = System.nanoTime()
+        markerTracker.pruneTo(devices.map { it.device.id }.toSet())
+        var anyChanged = false
+        devices.forEach { item ->
+            val raw = item.latestRawFix ?: item.position ?: return@forEach
+            if (markerTracker.submitFix(item.device.id, raw, nowNanos, reducedMotion)) {
+                anyChanged = true
+            }
+        }
+        if (anyChanged) {
+            glideTrigger += 1
+        }
+    }
+
+    // Immediately refresh marker icons when health/power/location-off state changes (e.g. Wake <-> Sleep)
+    // even when coordinates did not move.
+    val stateSignature =
+        devices.map { item ->
+            Triple(item.device.id, item.healthState, item.isLocationOff)
+        }
+    LaunchedEffect(stateSignature, isWithinResumeGrace, isStyleReady) {
+        if (!isStyleReady) return@LaunchedEffect
+        val style = mapHolder[0]?.style?.takeIf { it.isFullyLoaded } ?: return@LaunchedEffect
+        updateDeviceSource(style, latestDevices, markerTracker, latestGrace)
+    }
+
+    // 60fps frame loop updating ONLY GeoJsonSource — never recomposes MapView!
+    LaunchedEffect(glideTrigger, isStyleReady) {
+        if (!isStyleReady) return@LaunchedEffect
+        val map = mapHolder[0] ?: return@LaunchedEffect
+        val style = map.style?.takeIf { it.isFullyLoaded } ?: return@LaunchedEffect
+        var running = true
+        while (running) {
+            running = markerTracker.advance(System.nanoTime())
+            updateDeviceSource(style, latestDevices, markerTracker, latestGrace)
+            if (running) {
+                withFrameNanos { /* wait for next vsync */ }
+            }
+        }
+        // When Follow is ON and selected device updated, ease camera smoothly to the confirmed position.
+        if (latestFollowing && selectedDeviceId != null) {
+            val pos = markerTracker.displayedPosition(selectedDeviceId)
+            if (pos != null && pos.isValid()) {
+                val duration = if (reducedMotion) 0 else HomeMotion.DUR_CAMERA_FOLLOW_MS
+                map.animateCamera(
+                    CameraUpdateFactory.newLatLng(LatLng(pos.lat, pos.lng)),
+                    duration,
+                )
+            }
+        }
+    }
+
+    // Device switch camera fly-to (600–800ms scaled by distance).
+    LaunchedEffect(selectedDeviceId, isStyleReady) {
+        if (!isStyleReady) return@LaunchedEffect
+        val map = mapHolder[0] ?: return@LaunchedEffect
+        if (selectedDeviceId == null || selectedDeviceId == lastCenteredDeviceId[0]) return@LaunchedEffect
+        val targetPos =
+            latestDevices
+                .firstOrNull { it.device.id == selectedDeviceId }
+                ?.let { markerTracker.displayedPosition(it.device.id) ?: it.position }
+                ?.takeIf { it.isValid() }
+                ?: return@LaunchedEffect
+        val currentTarget =
+            map.cameraPosition.target?.let { GeoPosition(it.latitude, it.longitude) }
+        val duration = LiveMarkerTracker.flyDurationMs(currentTarget, targetPos, reducedMotion)
+        lastCenteredDeviceId[0] = selectedDeviceId
+        if (duration == 0) {
+            map.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(targetPos.lat, targetPos.lng), DEFAULT_ZOOM))
+        } else {
+            map.animateCamera(
+                CameraUpdateFactory.newLatLngZoom(LatLng(targetPos.lat, targetPos.lng), DEFAULT_ZOOM),
+                duration,
+            )
+        }
+    }
+
+    // Re-center / Follow ON eased camera move.
+    LaunchedEffect(recenterRequestId, isStyleReady) {
+        if (!isStyleReady || recenterRequestId == 0) return@LaunchedEffect
+        val map = mapHolder[0] ?: return@LaunchedEffect
+        val targetPos =
+            latestDevices
+                .firstOrNull { it.device.id == selectedDeviceId }
+                ?.let { markerTracker.displayedPosition(it.device.id) ?: it.position }
+                ?.takeIf { it.isValid() }
+                ?: return@LaunchedEffect
+        val currentTarget =
+            map.cameraPosition.target?.let { GeoPosition(it.latitude, it.longitude) }
+        val duration = LiveMarkerTracker.flyDurationMs(currentTarget, targetPos, reducedMotion)
+        if (duration == 0) {
+            map.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(targetPos.lat, targetPos.lng), DEFAULT_ZOOM))
+        } else {
+            map.animateCamera(
+                CameraUpdateFactory.newLatLngZoom(LatLng(targetPos.lat, targetPos.lng), DEFAULT_ZOOM),
+                duration,
+            )
+        }
+    }
+
+    // Fit whole fleet on "All Devices".
+    LaunchedEffect(fitFleetRequestId, isStyleReady) {
+        if (!isStyleReady || fitFleetRequestId == 0) return@LaunchedEffect
+        val map = mapHolder[0] ?: return@LaunchedEffect
+        val validPoints =
+            latestDevices.mapNotNull { item ->
+                val p = markerTracker.displayedPosition(item.device.id) ?: item.position
+                p?.takeIf { it.isValid() }?.let { LatLng(it.lat, it.lng) }
+            }
+        if (validPoints.isEmpty()) return@LaunchedEffect
+        val duration = if (reducedMotion) 0 else HomeMotion.DUR_CAMERA_FLY_MAX_MS
+        if (validPoints.size == 1) {
+            map.animateCamera(CameraUpdateFactory.newLatLngZoom(validPoints.first(), DEFAULT_ZOOM - 1.0), duration)
+        } else {
+            val bounds = LatLngBounds.Builder().includes(validPoints).build()
+            map.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds, FLEET_BOUNDS_PADDING_PX), duration)
+        }
+    }
+
+    // Sleep sequence: gently ease camera back out.
+    LaunchedEffect(sleepCameraRequestId, isStyleReady) {
+        if (!isStyleReady || sleepCameraRequestId == 0) return@LaunchedEffect
+        val map = mapHolder[0] ?: return@LaunchedEffect
+        val currentZoom = map.cameraPosition.zoom
+        val targetZoom = (currentZoom - SLEEP_ZOOM_OFFSET).coerceAtLeast(10.0)
+        val duration = if (reducedMotion) 0 else HomeMotion.DUR_CAMERA_FOLLOW_MS
+        map.animateCamera(CameraUpdateFactory.zoomTo(targetZoom), duration)
+    }
+
+    // Wake sequence: ease camera to device, then fire ONE gentle marker pulse ring when settled.
+    LaunchedEffect(wakePulseRequestId, isStyleReady) {
+        if (!isStyleReady || wakePulseRequestId == 0 || reducedMotion) return@LaunchedEffect
+        val map = mapHolder[0] ?: return@LaunchedEffect
+        val style = map.style?.takeIf { it.isFullyLoaded } ?: return@LaunchedEffect
+        val targetPos =
+            latestDevices
+                .firstOrNull { it.device.id == selectedDeviceId }
+                ?.let { markerTracker.displayedPosition(it.device.id) ?: it.position }
+                ?.takeIf { it.isValid() }
+                ?: return@LaunchedEffect
+        val duration = HomeMotion.DUR_CAMERA_FOLLOW_MS
+        map.animateCamera(
+            CameraUpdateFactory.newLatLngZoom(LatLng(targetPos.lat, targetPos.lng), DEFAULT_ZOOM),
+            duration,
+        )
+        delay(duration.toLong())
+        runWakeMarkerPulse(style, targetPos)
+    }
+
+    // Load style JSON with local HarfBuzz-shaped Bengali font-faces and runtime theme restyling.
+    val effectiveStyleUrl =
+        when (themeMode) {
+            AppThemeMode.LIGHT -> MapStyleOption.OPEN_FREE_MAP.styleUrl
+            AppThemeMode.DARK -> MapStyleOption.OPEN_FREE_MAP_DARK.styleUrl
+            AppThemeMode.PITCH_BLACK -> MapStyleOption.OPEN_FREE_MAP_DARK.styleUrl
+        }
+    val pitchBlack = themeMode == AppThemeMode.PITCH_BLACK
+    val styleCacheKey = "$effectiveStyleUrl|pb=$pitchBlack"
+    LaunchedEffect(isMapReady, styleCacheKey) {
+        if (!isMapReady) return@LaunchedEffect
+        val map = mapHolder[0] ?: return@LaunchedEffect
+        if (loadedStyleUrl[0] == styleCacheKey) return@LaunchedEffect
+        val gen = ++activeStyleGen[0]
+        isStyleReady = false
+        val bgColor = SettingsTokens.colorsFor(themeMode).background.toArgb()
+        mapView.setBackgroundColor(bgColor)
+        val patchedJson = MapStyleFontPatcher.fetchAndPatch(effectiveStyleUrl, pitchBlack = pitchBlack)
+        if (gen != activeStyleGen[0]) return@LaunchedEffect
+        val styleBuilder =
+            if (patchedJson != null) {
+                logger.info("Applying patched style for $styleCacheKey")
+                Style.Builder().fromJson(patchedJson)
+            } else {
+                Style.Builder().fromUri(effectiveStyleUrl)
+            }
+        loadedStyleUrl[0] = styleCacheKey
+        runCatching {
+            map.setStyle(styleBuilder) { style ->
+                if (gen != activeStyleGen[0]) return@setStyle
+                if (!style.isFullyLoaded) {
+                    loadedStyleUrl[0] = null
+                    return@setStyle
+                }
+                runCatching {
+                    registerMarkerAssets(style, SettingsTokens.colorsFor(themeMode))
+                    updateDeviceSource(style, latestDevices, markerTracker, latestGrace)
+                    initialCenter(map, latestDevices, selectedDeviceId, lastCenteredDeviceId)
+                    isStyleReady = true
+                }.onFailure { err ->
+                    loadedStyleUrl[0] = null
+                    logger.log(Level.WARNING, "Style ready callback failed for $styleCacheKey", err)
+                }
+            }
+        }.onFailure { error ->
+            loadedStyleUrl[0] = null
+            logger.log(Level.WARNING, "Failed to load map style $styleCacheKey", error)
+        }
+    }
 
     AndroidView(
         modifier = modifier,
@@ -78,40 +318,40 @@ fun MapLibreSurface(
                 onCreate(null)
                 getMapAsync { map ->
                     mapHolder[0] = map
-                    configureMap(map, onMarkerClick)
-                    loadStyleIfNeeded(
+                    configureMap(
                         map = map,
-                        styleOption = styleOption,
-                        loadedStyleUrl = loadedStyleUrl,
-                        logger = logger,
-                        onReady = { style ->
-                            registerMarkerBitmaps(style)
-                            updateDeviceSource(style, devices, isWithinResumeGrace)
-                            centerOnSelection(map, devices, selectedDeviceId, lastCenteredDeviceId)
-                        },
+                        onMarkerClick = { id -> latestOnMarkerClick(id) },
+                        onUserPanGesture = { latestOnUserPan() },
                     )
+                    isMapReady = true
                 }
             }
         },
-        update = {
-            val map = mapHolder[0] ?: return@AndroidView
-            loadStyleIfNeeded(
-                map = map,
-                styleOption = styleOption,
-                loadedStyleUrl = loadedStyleUrl,
-                logger = logger,
-                onReady = { style ->
-                    registerMarkerBitmaps(style)
-                    updateDeviceSource(style, devices, isWithinResumeGrace)
-                    centerOnSelection(map, devices, selectedDeviceId, lastCenteredDeviceId)
-                },
-            )
-            map.style?.takeIf { it.isFullyLoaded }?.let { style ->
-                updateDeviceSource(style, devices, isWithinResumeGrace)
-                centerOnSelection(map, devices, selectedDeviceId, lastCenteredDeviceId)
-            }
-        },
+        update = { },
     )
+}
+
+private suspend fun runWakeMarkerPulse(
+    style: Style,
+    pos: GeoPosition,
+) {
+    val source = style.getSourceAs<GeoJsonSource>(PULSE_SOURCE_ID) ?: return
+    val layer = style.getLayerAs<CircleLayer>(PULSE_LAYER_ID) ?: return
+    source.setGeoJson(Feature.fromGeometry(Point.fromLngLat(pos.lng, pos.lat)))
+    val startNanos = System.nanoTime()
+    val durationNanos = WAKE_PULSE_DURATION_MS * 1_000_000L
+    while (true) {
+        val t = ((System.nanoTime() - startNanos).toFloat() / durationNanos.toFloat()).coerceIn(0f, 1f)
+        val radius = 10f + 22f * t
+        val opacity = 0.55f * (1f - t)
+        layer.setProperties(
+            PropertyFactory.circleRadius(radius),
+            PropertyFactory.circleOpacity(opacity),
+        )
+        if (t >= 1f) break
+        withFrameNanos { }
+    }
+    layer.setProperties(PropertyFactory.circleOpacity(0f))
 }
 
 @Suppress("FunctionNaming")
@@ -176,9 +416,16 @@ private class MapLifecycleGuard(
 private fun configureMap(
     map: MapLibreMap,
     onMarkerClick: (String) -> Unit,
+    onUserPanGesture: () -> Unit,
 ) {
-    map.uiSettings.isAttributionEnabled = true
+    map.uiSettings.isAttributionEnabled = false
     map.uiSettings.isLogoEnabled = false
+    map.uiSettings.isCompassEnabled = false
+    map.addOnCameraMoveStartedListener { reason ->
+        if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
+            onUserPanGesture()
+        }
+    }
     map.addOnMapClickListener { latLng ->
         val screenPt = map.projection.toScreenLocation(latLng)
         val features = map.queryRenderedFeatures(screenPt, DEVICES_LAYER_ID)
@@ -192,28 +439,25 @@ private fun configureMap(
     }
 }
 
-private fun loadStyleIfNeeded(
-    map: MapLibreMap,
-    styleOption: MapStyleOption,
-    loadedStyleUrl: Array<String?>,
-    logger: Logger,
-    onReady: (Style) -> Unit,
+private fun registerMarkerAssets(
+    style: Style,
+    colors: TraceSettingsColors,
 ) {
-    if (loadedStyleUrl[0] == styleOption.styleUrl) return
-    loadedStyleUrl[0] = styleOption.styleUrl
-    runCatching {
-        map.setStyle(Style.Builder().fromUri(styleOption.styleUrl)) { style ->
-            onReady(style)
-        }
-    }.onFailure { error ->
-        logger.log(Level.WARNING, "Failed to load map style ${styleOption.styleUrl}", error)
-    }
-}
-
-private fun registerMarkerBitmaps(style: Style) {
     DeviceHealthState.entries.forEach { state ->
-        style.addImage(markerIconKey(state, locationOff = false), createStateMarkerBitmap(state, false))
-        style.addImage(markerIconKey(state, locationOff = true), createStateMarkerBitmap(state, true))
+        style.addImage(markerIconKey(state, locationOff = false), createMinimalDarkMarkerBitmap(state, false, colors))
+        style.addImage(markerIconKey(state, locationOff = true), createMinimalDarkMarkerBitmap(state, true, colors))
+    }
+    if (style.getSource(PULSE_SOURCE_ID) == null) {
+        style.addSource(GeoJsonSource(PULSE_SOURCE_ID, FeatureCollection.fromFeatures(emptyArray())))
+    }
+    if (style.getLayer(PULSE_LAYER_ID) == null) {
+        style.addLayer(
+            CircleLayer(PULSE_LAYER_ID, PULSE_SOURCE_ID).withProperties(
+                PropertyFactory.circleColor(colors.statusPositive.toArgb()),
+                PropertyFactory.circleRadius(10f),
+                PropertyFactory.circleOpacity(0f),
+            ),
+        )
     }
     if (style.getSource(DEVICES_SOURCE_ID) == null) {
         style.addSource(GeoJsonSource(DEVICES_SOURCE_ID, FeatureCollection.fromFeatures(emptyArray())))
@@ -225,6 +469,8 @@ private fun registerMarkerBitmaps(style: Style) {
                 PropertyFactory.iconSize(ICON_SIZE_SCALE),
                 PropertyFactory.iconAllowOverlap(true),
                 PropertyFactory.iconIgnorePlacement(true),
+                PropertyFactory.iconRotate(Expression.get(BEARING_PROP)),
+                PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP),
             ),
         )
     }
@@ -233,12 +479,13 @@ private fun registerMarkerBitmaps(style: Style) {
 private fun updateDeviceSource(
     style: Style,
     devices: List<MapDeviceItem>,
+    tracker: LiveMarkerTracker,
     isWithinResumeGrace: Boolean,
 ) {
     val source = style.getSourceAs<GeoJsonSource>(DEVICES_SOURCE_ID) ?: return
     val features =
         devices.mapNotNull { item ->
-            val pos = item.position ?: return@mapNotNull null
+            val pos = tracker.displayedPosition(item.device.id) ?: item.position ?: return@mapNotNull null
             if (!pos.isValid()) return@mapNotNull null
             val displayState =
                 if (isWithinResumeGrace && item.healthState == DeviceHealthState.OFFLINE_UNKNOWN) {
@@ -249,12 +496,13 @@ private fun updateDeviceSource(
             val feature = Feature.fromGeometry(Point.fromLngLat(pos.lng, pos.lat), null, item.device.id)
             feature.addStringProperty(ICON_PROP, markerIconKey(displayState, item.isLocationOff))
             feature.addStringProperty(LABEL_PROP, item.device.label)
+            feature.addNumberProperty(BEARING_PROP, pos.bearingDeg?.toDouble() ?: 0.0)
             feature
         }
     source.setGeoJson(FeatureCollection.fromFeatures(features))
 }
 
-private fun centerOnSelection(
+private fun initialCenter(
     map: MapLibreMap,
     devices: List<MapDeviceItem>,
     selectedDeviceId: String?,
@@ -270,8 +518,7 @@ private fun centerOnSelection(
             }
     val current = map.cameraPosition.target
     val isInitial = current == null || (current.latitude == 0.0 && current.longitude == 0.0)
-    val selectionChanged = selectedDeviceId != null && selectedDeviceId != lastCenteredDeviceId[0]
-    if (isInitial || (selectionChanged && targetPos != null)) {
+    if (isInitial) {
         val targetLatLng =
             if (targetPos != null) {
                 LatLng(targetPos.lat, targetPos.lng)
@@ -288,108 +535,65 @@ private fun centerOnSelection(
 private fun markerIconKey(
     state: DeviceHealthState,
     locationOff: Boolean,
-): String = if (locationOff) "state_${state.name}_loc_off" else "state_${state.name}"
+): String = if (locationOff) "home_state_${state.name}_loc_off" else "home_state_${state.name}"
 
-private fun createStateMarkerBitmap(
+/**
+ * Clean minimal dot matching home-screen-full-final.webp: muted green filled dot with subtle halo
+ * for live, hollow orange ring for sleep/idle, muted gray for offline.
+ */
+private fun createMinimalDarkMarkerBitmap(
     state: DeviceHealthState,
     locationOff: Boolean,
+    colors: TraceSettingsColors,
 ): Bitmap {
     val bitmap = Bitmap.createBitmap(MARKER_SIZE_PX, MARKER_SIZE_PX, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
-    val spec = resolveDeviceStateSpec(healthState = state, isSyncing = false, isDarkSurface = false)
     val center = MARKER_SIZE_PX / 2f
-    val radius = MARKER_SIZE_PX * 0.34f
+    val dotRadius = MARKER_SIZE_PX * 0.22f
 
-    val fillPaint =
+    val color =
+        when (state) {
+            DeviceHealthState.ONLINE_LIVE -> colors.statusPositive.toArgb()
+            DeviceHealthState.OFFLINE_UNKNOWN -> colors.statusMuted.toArgb()
+            else -> colors.statusWarning.toArgb()
+        }
+
+    // Subtle soft translucent halo so marker sits naturally on map tiles.
+    val haloPaint =
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = spec.colorArgb.toInt()
+            this.color = color
+            alpha = 46
             style = Paint.Style.FILL
         }
-    val strokePaint =
-        Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = TraceTokens.HEX_SURFACE_LIGHT.toInt()
-            style = Paint.Style.STROKE
-            strokeWidth = 5f
-        }
+    canvas.drawCircle(center, center, dotRadius * 1.9f, haloPaint)
 
-    drawMarkerShape(canvas, spec.shape, center, radius, fillPaint, strokePaint, spec.colorArgb.toInt())
+    if (state == DeviceHealthState.IDLE_HEALTHY) {
+        val ringPaint =
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.color = color
+                style = Paint.Style.STROKE
+                strokeWidth = 6f
+            }
+        canvas.drawCircle(center, center, dotRadius, ringPaint)
+    } else {
+        val fillPaint =
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.color = color
+                style = Paint.Style.FILL
+            }
+        canvas.drawCircle(center, center, dotRadius, fillPaint)
+    }
 
     if (locationOff) {
-        drawLocationOffCross(canvas)
+        val crossPaint =
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.color = colors.destructive.toArgb()
+                strokeWidth = 5f
+                strokeCap = Paint.Cap.ROUND
+            }
+        val r = dotRadius * 0.7f
+        canvas.drawLine(center - r, center - r, center + r, center + r, crossPaint)
+        canvas.drawLine(center + r, center - r, center - r, center + r, crossPaint)
     }
-
     return bitmap
-}
-
-private fun drawMarkerShape(
-    canvas: Canvas,
-    shape: DeviceStateShape,
-    center: Float,
-    radius: Float,
-    fillPaint: Paint,
-    strokePaint: Paint,
-    colorArgb: Int,
-) {
-    when (shape) {
-        DeviceStateShape.SOLID_CIRCLE -> {
-            canvas.drawCircle(center, center, radius, fillPaint)
-            canvas.drawCircle(center, center, radius, strokePaint)
-        }
-        DeviceStateShape.HOLLOW_CIRCLE -> {
-            canvas.drawCircle(center, center, radius + 2f, strokePaint)
-            val ringPaint =
-                Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = colorArgb
-                    style = Paint.Style.STROKE
-                    strokeWidth = 7f
-                }
-            canvas.drawCircle(center, center, radius - 2f, ringPaint)
-        }
-        DeviceStateShape.TRIANGLE -> {
-            val path =
-                Path().apply {
-                    moveTo(center, center - radius)
-                    lineTo(center + radius, center + radius)
-                    lineTo(center - radius, center + radius)
-                    close()
-                }
-            canvas.drawPath(path, fillPaint)
-            canvas.drawPath(path, strokePaint)
-        }
-        DeviceStateShape.SQUARE_CROSS -> {
-            val left = center - radius
-            val top = center - radius
-            val right = center + radius
-            val bottom = center + radius
-            canvas.drawRect(left, top, right, bottom, fillPaint)
-            canvas.drawRect(left, top, right, bottom, strokePaint)
-            val inset = radius * 0.48f
-            val crossPaint =
-                Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = TraceTokens.HEX_SURFACE_LIGHT.toInt()
-                    strokeWidth = MARKER_CROSS_STROKE_PX
-                    strokeCap = Paint.Cap.ROUND
-                }
-            canvas.drawLine(left + inset, top + inset, right - inset, bottom - inset, crossPaint)
-            canvas.drawLine(right - inset, top + inset, left + inset, bottom - inset, crossPaint)
-        }
-        DeviceStateShape.PULSING_RING -> {
-            val left = center - radius
-            val top = center - radius
-            canvas.drawRect(left, top, center + radius, center + radius, fillPaint)
-            canvas.drawRect(left, top, center + radius, center + radius, strokePaint)
-        }
-    }
-}
-
-private fun drawLocationOffCross(canvas: Canvas) {
-    val crossPaint =
-        Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = TraceTokens.HEX_OFFLINE_UNKNOWN.toInt()
-            strokeWidth = MARKER_CROSS_STROKE_PX
-            strokeCap = Paint.Cap.ROUND
-        }
-    val far = MARKER_SIZE_PX - MARKER_CROSS_INSET_PX
-    canvas.drawLine(MARKER_CROSS_INSET_PX, MARKER_CROSS_INSET_PX, far, far, crossPaint)
-    canvas.drawLine(far, MARKER_CROSS_INSET_PX, MARKER_CROSS_INSET_PX, far, crossPaint)
 }

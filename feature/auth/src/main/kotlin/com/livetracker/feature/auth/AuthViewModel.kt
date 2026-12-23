@@ -207,6 +207,17 @@ class AuthViewModel
             }
         }
 
+        fun signOut() {
+            cancelLockoutTicker()
+            viewModelScope.launch {
+                runCatching { authSessionRepository?.signOut() }
+                    .onFailure { err -> logger.warning("Sign-out call failed: ${err.message}") }
+                runCatching { pinLockManager.clearForLogout() }
+                    .onFailure { err -> logger.warning("PIN/cache clear during logout failed: ${err.message}") }
+                _state.value = AuthGateState.SignedOut()
+            }
+        }
+
         private suspend fun beginPostPinLoad() {
             cancelLockoutTicker()
             val authRepo = authSessionRepository

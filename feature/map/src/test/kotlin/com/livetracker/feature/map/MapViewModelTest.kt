@@ -66,6 +66,16 @@ class MapViewModelTest {
             osVersion: String?,
             appVersionCode: Int?,
         ): AppResult<Unit> = AppResult.Success(Unit)
+
+        override suspend fun deleteDevice(deviceId: String): AppResult<Unit> = AppResult.Success(Unit)
+
+        override suspend fun autoRegisterTracker(
+            pubkeySha256: String,
+            manufacturer: String?,
+            model: String?,
+            osVersion: String?,
+            appVersionCode: Int?,
+        ): AppResult<String> = AppResult.Success("dev-1")
     }
 
     private class FakeLeaseRepo : LeaseRepository {
@@ -252,7 +262,7 @@ class MapViewModelTest {
         }
 
     @Test
-    fun `user role cannot navigate to owner-only Diagnostics or Updates`() =
+    fun `user role can open Updates for self-update but cannot navigate to owner-only Diagnostics or Users`() =
         runTest(testDispatcher) {
             val clock = FakeClock(baseNowMs)
             val vm =
@@ -274,19 +284,21 @@ class MapViewModelTest {
             )
             runCurrent()
 
-            vm.navigateTo(ControllerRoute.Diagnostics)
-            assertEquals(ControllerRoute.Map, vm.state.value.currentRoute)
+            try {
+                vm.navigateTo(ControllerRoute.Diagnostics)
+                assertEquals(ControllerRoute.Map, vm.state.value.currentRoute)
 
-            vm.navigateTo(ControllerRoute.Updates)
-            assertEquals(ControllerRoute.Map, vm.state.value.currentRoute)
+                vm.navigateTo(ControllerRoute.Users)
+                assertEquals(ControllerRoute.Map, vm.state.value.currentRoute)
 
-            vm.navigateTo(ControllerRoute.Users)
-            assertEquals(ControllerRoute.Users, vm.state.value.currentRoute)
-
-            vm.onHostStop()
-            advanceTimeBy(10_000L)
-            clock.nowMs += 10_000L
-            runCurrent()
+                vm.navigateTo(ControllerRoute.Updates)
+                assertEquals(ControllerRoute.Updates, vm.state.value.currentRoute)
+            } finally {
+                vm.onHostStop()
+                advanceTimeBy(10_000L)
+                clock.nowMs += 10_000L
+                runCurrent()
+            }
         }
 
     @Test

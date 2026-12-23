@@ -34,6 +34,12 @@ fun interface ControllerApkDownloader {
         apkUrl: String,
         destFile: File,
     ): AppResult<Unit>
+
+    suspend fun downloadWithProgress(
+        apkUrl: String,
+        destFile: File,
+        onProgress: (bytesRead: Long, totalBytes: Long) -> Unit,
+    ): AppResult<Unit> = download(apkUrl, destFile)
 }
 
 fun interface ControllerApkCertReader {
@@ -63,20 +69,25 @@ class ControllerUpdateManager(
     private val canSilentSelfUpdate: (apkFile: File) -> Boolean = { false },
 ) {
     @Suppress("ReturnCount")
-    suspend fun downloadVerifyAndInstall(release: AppRelease): AppResult<ControllerUpdateOutcome> {
+    suspend fun downloadVerifyAndInstall(
+        release: AppRelease,
+        onProgress: (bytesRead: Long, totalBytes: Long) -> Unit = { _, _ -> },
+        onStageChanged: (String) -> Unit = {},
+    ): AppResult<ControllerUpdateOutcome> {
         val updatesDir = File(cacheDir, CACHE_SUBDIR).apply { mkdirs() }
         val apkFile = File(updatesDir, "controller-${release.versionCode}.apk")
+        var deleteAfter = true
 
         return try {
-            val downloadResult = apkDownloader.download(release.apkUrl, apkFile)
+            onStageChanged("downloading")
+            val downloadResult = apkDownloader.downloadWithProgress(release.apkUrl, apkFile, onProgress)
             if (downloadResult is AppResult.Failure) {
-                apkFile.delete()
                 return downloadResult
             }
 
+            onStageChanged("verifying")
             val certResult = apkCertReader.readSigningCertSha256(apkFile)
             if (certResult is AppResult.Failure) {
-                apkFile.delete()
                 return certResult
             }
 
@@ -91,22 +102,28 @@ class ControllerUpdateManager(
                 )
 
             if (verification is AppResult.Failure) {
-                apkFile.delete()
                 logger.warning("Rejected tampered controller APK for release ${release.id}: ${verification.error}")
                 return verification
             }
 
+            onStageChanged("installing")
             val tier =
                 if (canSilentSelfUpdate(apkFile)) {
                     ControllerInstallTier.SILENT_SELF_UPDATE
                 } else {
                     ControllerInstallTier.MANUAL_CONFIRMATION_FALLBACK
                 }
-            installerRunner.commitInstall(apkFile, tier)
+            val commitRes = installerRunner.commitInstall(apkFile, tier)
+            // Stream has already been copied into PackageInstaller session — safe to delete cache file.
+            deleteAfter = true
+            commitRes
         } catch (error: IOException) {
-            apkFile.delete()
             logger.log(Level.WARNING, "Controller APK update I/O failure for release ${release.id}", error)
             AppResult.Failure(AppError.Storage(message = error.message ?: "Unable to read or write update APK."))
+        } finally {
+            if (deleteAfter && apkFile.exists()) {
+                apkFile.delete()
+            }
         }
     }
 
@@ -121,6 +138,12 @@ class HttpsApkDownloader : ControllerApkDownloader {
     override suspend fun download(
         apkUrl: String,
         destFile: File,
+    ): AppResult<Unit> = downloadWithProgress(apkUrl, destFile) { _, _ -> }
+
+    override suspend fun downloadWithProgress(
+        apkUrl: String,
+        destFile: File,
+        onProgress: (bytesRead: Long, totalBytes: Long) -> Unit,
     ): AppResult<Unit> =
         withContext(Dispatchers.IO) {
             if (!apkUrl.startsWith("https://", ignoreCase = true)) {
@@ -142,9 +165,18 @@ class HttpsApkDownloader : ControllerApkDownloader {
                         AppError.DomainConflict("UPDATE_DOWNLOAD_HTTP_$code", "APK download returned HTTP $code."),
                     )
                 }
+                val total = connection.contentLengthLong.coerceAtLeast(0L)
                 connection.inputStream.use { input ->
                     destFile.outputStream().use { output ->
-                        input.copyTo(output)
+                        val buffer = ByteArray(8 * 1024)
+                        var bytesReadTotal = 0L
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            bytesReadTotal += read
+                            onProgress(bytesReadTotal, total)
+                        }
                     }
                 }
                 AppResult.Success(Unit)

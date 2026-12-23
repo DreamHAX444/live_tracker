@@ -19,4 +19,7 @@ interface UpdatesRepository {
         controllerId: String,
         targetReleaseId: String?,
     ): AppResult<Unit>
+
+    /** Reports tracker-side update status + installed version into `public.device_update_status`. */
+    suspend fun reportTrackerUpdateStatus(status: DeviceUpdateStatus): AppResult<Unit> = AppResult.Success(Unit)
 }

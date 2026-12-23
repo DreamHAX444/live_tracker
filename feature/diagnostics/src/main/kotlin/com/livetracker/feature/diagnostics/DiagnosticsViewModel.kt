@@ -16,7 +16,6 @@ import com.livetracker.core.domain.policy.OemPosturePolicy
 import com.livetracker.core.domain.repository.CommandRepository
 import com.livetracker.core.domain.repository.DeviceRepository
 import com.livetracker.core.domain.repository.DiagnosticsInventoryRepository
-import com.livetracker.core.domain.repository.EnrollmentRepository
 import com.livetracker.core.domain.repository.HealthSnapshotRepository
 import com.livetracker.core.domain.repository.MediaSessionRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -29,7 +28,6 @@ import java.util.logging.Logger
 import javax.inject.Inject
 
 private const val SHORT_ID_LEN = 8
-private const val SECONDS_PER_MINUTE = 60
 
 /**
  * Owner-only Diagnostics ViewModel (C9).
@@ -45,7 +43,6 @@ class DiagnosticsViewModel
         private val commandRepository: CommandRepository?,
         private val mediaSessionRepository: MediaSessionRepository?,
         private val inventoryRepository: DiagnosticsInventoryRepository?,
-        private val enrollmentRepository: EnrollmentRepository?,
     ) : ViewModel() {
         private val logger: Logger = Logger.getLogger("DiagnosticsViewModel")
         private val _state = MutableStateFlow(DiagnosticsUiState())
@@ -98,10 +95,6 @@ class DiagnosticsViewModel
                     }
                 val installations =
                     collectOrRecord("Installations", inventoryRepository?.listInstallations(), errors)
-                val windows =
-                    collectOrRecord("Enrollment windows", enrollmentRepository?.listWindows(), errors)
-                val requests =
-                    collectOrRecord("Enrollment requests", enrollmentRepository?.listRequests(), errors)
                 _state.update { current ->
                     current.copy(
                         isLoading = false,
@@ -110,8 +103,6 @@ class DiagnosticsViewModel
                             current.selectedDeviceId?.takeIf { id -> cards.any { it.device.id == id } }
                                 ?: cards.firstOrNull()?.device?.id,
                         installations = installations,
-                        openEnrollmentWindow = windows.firstOrNull { it.closedAtIso == null },
-                        enrollmentRequests = requests,
                         errorMessage = errors.takeIf { it.isNotEmpty() }?.joinToString(" | "),
                     )
                 }
@@ -158,6 +149,16 @@ class DiagnosticsViewModel
                         }
                         null -> emptyList()
                     }
+                val pendingCommands =
+                    when (val cmds = commandRepository?.listPendingForDevice(device.id)) {
+                        is AppResult.Success -> cmds.value
+                        is AppResult.Failure -> {
+                            logger.warning("Failed to load pending commands for ${device.id}: ${cmds.error}")
+                            errors += "${device.label} pending commands: ${cmds.error.toUserMessage()}"
+                            emptyList()
+                        }
+                        null -> emptyList()
+                    }
                 val forensics = ForensicsSummaryParser.parse(snapshot?.forensicsJson)
                 val oem =
                     OemPosturePolicy.detect(
@@ -170,6 +171,7 @@ class DiagnosticsViewModel
                     forensics = forensics,
                     oemPosture = oem,
                     activeSessions = sessions,
+                    pendingCommands = pendingCommands,
                 )
             }
 
@@ -198,16 +200,12 @@ class DiagnosticsViewModel
                     when (val cmd = repo.issueCommand(deviceId, CommandType.PROBE, payload)) {
                         is AppResult.Failure -> ProbeResultFormatter.fromAppError(probeType, cmd.error)
                         is AppResult.Success -> {
-                            if (probeType == ProbeType.FCM_WAKE) {
-                                ProbeResultFormatter.fcmBlockedNote(checkedAtIso = cmd.value.createdAtIso)
-                            } else {
-                                ProbeResult.Success(
-                                    type = probeType,
-                                    headline = "${probeType.label} dispatched",
-                                    detail = buildProbeSuccessDetail(probeType, card, cmd.value.id),
-                                    checkedAtIso = cmd.value.createdAtIso,
-                                )
-                            }
+                            ProbeResult.Success(
+                                type = probeType,
+                                headline = "${probeType.label} dispatched",
+                                detail = buildProbeSuccessDetail(probeType, card, cmd.value.id),
+                                checkedAtIso = cmd.value.createdAtIso,
+                            )
                         }
                     }
                 _state.update { it.copy(runningProbe = null) }
@@ -226,8 +224,8 @@ class DiagnosticsViewModel
             return when (probeType) {
                 ProbeType.LOCATION ->
                     "Command $shortId queued. Last location enabled: ${snap?.locationEnabled ?: card?.device?.lastLocationEnabled ?: "unknown"}."
-                // Handled upstream by ProbeResultFormatter.fcmBlockedNote() until live FCM delivery is enabled.
-                ProbeType.FCM_WAKE -> ProbeResultFormatter.fcmBlockedNote().detail
+                ProbeType.FCM_WAKE ->
+                    "Command $shortId queued via live FCM HTTP v1. Waiting for tracker ACK/execution."
                 ProbeType.CONNECTIVITY ->
                     "Command $shortId queued. Last bearer: ${snap?.bearer?.wireValue ?: "unknown"}, " +
                         "signal level: ${snap?.signalLevel ?: "n/a"}, dBm: ${snap?.signalDbm ?: "n/a"}."
@@ -313,92 +311,53 @@ class DiagnosticsViewModel
             }
         }
 
-        fun openEnrollmentWindow(
-            durationSeconds: Int = 600,
-            maxDevices: Int = 1,
+        fun deleteDevice(
+            deviceId: String,
+            onDeleted: (String) -> Unit = {},
         ) {
             if (!_state.value.isOwner) return
-            val repo = enrollmentRepository ?: return
+            val repo = deviceRepository ?: return
+            val targetLabel =
+                _state.value.deviceCards
+                    .firstOrNull { it.device.id == deviceId }
+                    ?.device
+                    ?.label
+                    ?: deviceId.take(SHORT_ID_LEN)
             viewModelScope.launch {
-                when (val res = repo.openWindow(durationSeconds = durationSeconds, maxDevices = maxDevices)) {
-                    is AppResult.Failure -> _state.update { it.copy(errorMessage = res.error.toUserMessage()) }
-                    is AppResult.Success -> {
+                _state.update { it.copy(deletingDeviceId = deviceId, errorMessage = null) }
+                when (val result = repo.deleteDevice(deviceId)) {
+                    is AppResult.Failure -> {
+                        logger.warning("Failed to delete device $deviceId: ${result.error}")
                         _state.update {
                             it.copy(
-                                openEnrollmentWindow = res.value,
+                                deletingDeviceId = null,
+                                errorMessage = "Delete failed for \"$targetLabel\": ${result.error.toUserMessage()}",
+                            )
+                        }
+                    }
+
+                    is AppResult.Success -> {
+                        _state.update { current ->
+                            val remaining = current.deviceCards.filterNot { it.device.id == deviceId }
+                            val nextSelected =
+                                current.selectedDeviceId?.takeIf { id -> remaining.any { it.device.id == id } }
+                                    ?: remaining.firstOrNull()?.device?.id
+                            current.copy(
+                                deletingDeviceId = null,
+                                deviceCards = remaining,
+                                selectedDeviceId = nextSelected,
+                                probeResults =
+                                    if (current.selectedDeviceId == deviceId) {
+                                        emptyMap()
+                                    } else {
+                                        current.probeResults
+                                    },
                                 statusMessage =
-                                    "Opened enrollment window (${durationSeconds / SECONDS_PER_MINUTE} min, " +
-                                        "max $maxDevices device).",
+                                    "Deleted \"$targetLabel\" (${deviceId.take(SHORT_ID_LEN)}) and related rows.",
                                 errorMessage = null,
                             )
                         }
-                        loadAll()
-                    }
-                }
-            }
-        }
-
-        fun closeEnrollmentWindow(windowId: String) {
-            if (!_state.value.isOwner) return
-            val repo = enrollmentRepository ?: return
-            viewModelScope.launch {
-                when (val res = repo.closeWindow(windowId)) {
-                    is AppResult.Failure -> _state.update { it.copy(errorMessage = res.error.toUserMessage()) }
-                    is AppResult.Success -> {
-                        _state.update {
-                            it.copy(
-                                openEnrollmentWindow = null,
-                                statusMessage = "Enrollment window closed.",
-                                errorMessage = null,
-                            )
-                        }
-                        loadAll()
-                    }
-                }
-            }
-        }
-
-        @Suppress("ReturnCount")
-        fun approveEnrollmentRequest(
-            requestId: String,
-            label: String,
-            rebindDeviceId: String? = null,
-        ) {
-            if (!_state.value.isOwner) return
-            val repo = enrollmentRepository ?: return
-            val cleanLabel = label.trim()
-            if (cleanLabel.isEmpty()) {
-                _state.update { it.copy(errorMessage = "Enter a device label before approving.") }
-                return
-            }
-            viewModelScope.launch {
-                when (val res = repo.approveRequest(requestId, cleanLabel, rebindDeviceId?.ifBlank { null })) {
-                    is AppResult.Failure -> _state.update { it.copy(errorMessage = res.error.toUserMessage()) }
-                    is AppResult.Success -> {
-                        _state.update {
-                            it.copy(
-                                statusMessage =
-                                    "Approved tracker as \"$cleanLabel\" (${res.value.take(SHORT_ID_LEN)}).",
-                                errorMessage = null,
-                            )
-                        }
-                        loadAll()
-                    }
-                }
-            }
-        }
-
-        fun rejectEnrollmentRequest(requestId: String) {
-            if (!_state.value.isOwner) return
-            val repo = enrollmentRepository ?: return
-            viewModelScope.launch {
-                when (val res = repo.rejectRequest(requestId)) {
-                    is AppResult.Failure -> _state.update { it.copy(errorMessage = res.error.toUserMessage()) }
-                    is AppResult.Success -> {
-                        _state.update {
-                            it.copy(statusMessage = "Rejected enrollment request.", errorMessage = null)
-                        }
-                        loadAll()
+                        onDeleted(deviceId)
                     }
                 }
             }

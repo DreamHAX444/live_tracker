@@ -17,6 +17,8 @@ import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Order
 import io.github.jan.supabase.postgrest.rpc
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 class SupabaseUpdatesRepository(
     private val client: SupabaseClient,
@@ -111,6 +113,45 @@ class SupabaseUpdatesRepository(
         ) {
             is AppResult.Failure -> call
             is AppResult.Success -> mapUnit(call.value, "SET_CONTROLLER_RELEASE_FAILED")
+        }
+
+    override suspend fun reportTrackerUpdateStatus(status: DeviceUpdateStatus): AppResult<Unit> =
+        safeSupabaseCall {
+            val existing =
+                client.postgrest["device_update_status"]
+                    .select {
+                        filter {
+                            eq("device_id", status.deviceId)
+                            eq("app_id", status.appId.wireValue)
+                        }
+                        limit(1)
+                    }.decodeList<DeviceUpdateStatusRowDto>()
+                    .firstOrNull()
+            if (existing == null) {
+                val insertPayload =
+                    buildJsonObject {
+                        put("device_id", status.deviceId)
+                        put("app_id", status.appId.wireValue)
+                        status.installedVersionCode?.let { put("installed_version_code", it) }
+                        put("status", status.status.wireValue)
+                        status.errorDetail?.let { put("error_detail", it) }
+                    }
+                client.postgrest["device_update_status"].insert(insertPayload)
+            } else {
+                val patch =
+                    buildJsonObject {
+                        status.installedVersionCode?.let { put("installed_version_code", it) }
+                        put("status", status.status.wireValue)
+                        put("error_detail", status.errorDetail)
+                    }
+                client.postgrest["device_update_status"].update(patch) {
+                    filter {
+                        eq("device_id", status.deviceId)
+                        eq("app_id", status.appId.wireValue)
+                    }
+                }
+            }
+            Unit
         }
 
     private fun mapUnit(

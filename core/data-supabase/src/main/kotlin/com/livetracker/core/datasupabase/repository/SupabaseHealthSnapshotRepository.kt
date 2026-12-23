@@ -6,6 +6,7 @@ import com.livetracker.core.datasupabase.dto.DeviceHealthSnapshotDto
 import com.livetracker.core.datasupabase.safeSupabaseCall
 import com.livetracker.core.domain.model.BearerType
 import com.livetracker.core.domain.model.DeviceHealthSnapshot
+import com.livetracker.core.domain.model.TrackerPowerState
 import com.livetracker.core.domain.repository.HealthSnapshotRepository
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.postgrest.postgrest
@@ -39,6 +40,7 @@ class SupabaseHealthSnapshotRepository(
                     locationEnabled = snapshot.locationEnabled,
                     bgLocationGranted = snapshot.bgLocationGranted,
                     stateSeq = snapshot.stateSeq,
+                    powerState = snapshot.powerState?.name,
                     fcmDeprioritized = snapshot.fcmDeprioritized,
                     outboxBacklogCount = snapshot.outboxBacklogCount,
                     forensics = forensicsObj,
@@ -101,6 +103,7 @@ class SupabaseHealthSnapshotRepository(
                         locationDisabledSinceIso = dto.locationDisabledSince,
                         bgLocationGranted = dto.bgLocationGranted,
                         stateSeq = dto.stateSeq,
+                        powerState = TrackerPowerState.entries.firstOrNull { it.name == dto.powerState },
                         fcmDeprioritized = dto.fcmDeprioritized,
                         outboxBacklogCount = dto.outboxBacklogCount,
                         forensicsJson = dto.forensics?.toString(),

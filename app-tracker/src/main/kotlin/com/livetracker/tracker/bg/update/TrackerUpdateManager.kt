@@ -74,6 +74,13 @@ class TrackerUpdateManager(
         minOsTargetSdkFloor: Int = MIN_TARGET_SDK_FLOOR,
         statusCallbackIntentAction: String = ACTION_INSTALL_RESULT,
     ): AppResult<UpdateInstallResult> {
+        if (!appContext.packageManager.canRequestPackageInstalls()) {
+            Log.w(TAG, "Tracker update aborted for $deviceId: install_permission_missing")
+            reportStatus(deviceId, release.id, UpdateStatus.FAILED, "install_permission_missing")
+            return AppResult.Failure(
+                AppError.Forbidden("install_permission_missing", "Install unknown apps permission is missing on tracker."),
+            )
+        }
         reportStatus(deviceId, release.id, UpdateStatus.DOWNLOADING)
         val updateDir = File(appContext.cacheDir, UPDATE_CACHE_DIR).apply { mkdirs() }
         val apkFile = File(updateDir, "tracker-${release.versionCode}.apk")
@@ -81,7 +88,6 @@ class TrackerUpdateManager(
         return try {
             val verifyFailure = downloadAndVerify(deviceId, release, apkFile)
             if (verifyFailure != null) {
-                apkFile.delete()
                 reportStatus(deviceId, release.id, UpdateStatus.FAILED, verifyFailure.error.toString())
                 verifyFailure
             } else {
@@ -96,11 +102,14 @@ class TrackerUpdateManager(
                 )
             }
         } catch (error: IOException) {
-            apkFile.delete()
             Log.e(TAG, "Update I/O failure for release ${release.id}", error)
             val failure = AppResult.Failure(AppError.Storage(message = error.message ?: "UPDATE_IO_ERROR"))
             reportStatus(deviceId, release.id, UpdateStatus.FAILED, failure.error.toString())
             failure
+        } finally {
+            if (apkFile.exists()) {
+                apkFile.delete()
+            }
         }
     }
 
@@ -206,7 +215,8 @@ class TrackerUpdateManager(
                 "Committed PackageInstaller session $sessionId awaiting STATUS_PENDING_USER_ACTION"
             }
         Log.i(TAG, detail)
-        reportStatus(deviceId, releaseId, UpdateStatus.INSTALLED, detail)
+        // Report VERIFIED here; TrackerInstallResultReceiver reports INSTALLED on PackageInstaller STATUS_SUCCESS.
+        reportStatus(deviceId, releaseId, UpdateStatus.VERIFIED, detail)
         return AppResult.Success(UpdateInstallResult(tier = tier, sessionId = sessionId, detail = detail))
     }
 

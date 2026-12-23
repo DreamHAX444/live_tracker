@@ -13,6 +13,12 @@ sealed interface ControllerRoute {
         val deviceId: String,
     ) : ControllerRoute
 
+    data object Profile : ControllerRoute
+
+    data object ThemeSettings : ControllerRoute
+
+    data object UpdatesSummary : ControllerRoute
+
     data object Users : ControllerRoute
 
     data class UserDetails(
@@ -46,7 +52,8 @@ enum class MediaRouteMode {
 }
 
 /**
- * Enforces owner-only access on Diagnostics and Updates slots.
+ * Enforces owner-only access on Diagnostics and Users management.
+ * Updates route is accessible to both roles (normal users get read-only view).
  */
 fun canAccessRoute(
     route: ControllerRoute,
@@ -54,7 +61,8 @@ fun canAccessRoute(
 ): Boolean =
     when (route) {
         ControllerRoute.Diagnostics,
-        ControllerRoute.Updates,
+        ControllerRoute.Users,
+        is ControllerRoute.UserDetails,
         -> isOwner
         else -> true
     }

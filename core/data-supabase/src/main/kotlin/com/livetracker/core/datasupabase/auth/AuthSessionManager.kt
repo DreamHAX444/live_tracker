@@ -5,6 +5,7 @@ import com.livetracker.core.common.AppResult
 import com.livetracker.core.common.Clock
 import com.livetracker.core.datasupabase.safeSupabaseCall
 import com.livetracker.core.domain.repository.AuthSessionRepository
+import com.livetracker.core.domain.repository.CurrentAuthAccount
 import com.livetracker.core.domain.repository.RefreshOutcome
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
@@ -13,6 +14,8 @@ import io.github.jan.supabase.auth.providers.builtin.IDToken
 import io.github.jan.supabase.auth.user.UserSession
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 
 private const val MILLIS_PER_SECOND = 1_000L
 private const val DEFAULT_REFRESH_THRESHOLD = 0.80
@@ -32,6 +35,8 @@ interface AuthOperations {
     ): String
 
     suspend fun refreshCurrentSession()
+
+    suspend fun signOut() = Unit
 }
 
 private class SupabaseAuthOperations(
@@ -60,6 +65,10 @@ private class SupabaseAuthOperations(
 
     override suspend fun refreshCurrentSession() {
         client.auth.refreshCurrentSession()
+    }
+
+    override suspend fun signOut() {
+        client.auth.signOut()
     }
 }
 
@@ -130,6 +139,32 @@ class AuthSessionManager(
     override suspend fun currentAccessToken(): String? = operations.currentSession()?.accessToken
 
     override suspend fun currentUserId(): String? = operations.currentSession()?.user?.id
+
+    override suspend fun currentAuthAccount(): CurrentAuthAccount? {
+        val user = operations.currentSession()?.user ?: return null
+        val meta = user.userMetadata
+        val fullName =
+            meta?.get("full_name")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: meta?.get("name")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val email =
+            meta?.get("email")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: user.email?.takeIf { it.isNotBlank() }
+        val avatarUrl =
+            meta?.get("avatar_url")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: meta?.get("picture")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        return CurrentAuthAccount(
+            userId = user.id,
+            email = email,
+            fullName = fullName,
+            avatarUrl = avatarUrl,
+            createdAtIso = user.createdAt?.toString(),
+        )
+    }
+
+    override suspend fun signOut(): AppResult<Unit> =
+        safeSupabaseCall {
+            operations.signOut()
+        }
 
     companion object {
         internal fun isRefreshDue(

@@ -236,12 +236,19 @@ object ProbeResultFormatter {
  * Pure Kotlin summary of `device_health_snapshots.forensics` JSON payload (no Android imports).
  * Extracts the 8-permission checklist, `MemoryLimiter:AnonSwap`, `wasForceStopped`, and OEM family.
  */
+data class ParsedLastCrash(
+    val atEpochMillis: Long,
+    val message: String,
+)
+
 data class ParsedForensicsSummary(
     val permissions: Map<String, Boolean>,
     val wasForceStopped: Boolean?,
     val memoryLimiterAnonSwap: String?,
     val oemFamily: String?,
     val rawSnippet: String?,
+    val fgsRunning: Boolean? = null,
+    val lastCrash: ParsedLastCrash? = null,
 ) {
     val missingPermissions: List<String>
         get() =
@@ -257,12 +264,14 @@ data class ParsedForensicsSummary(
 
 object ForensicsSummaryParser {
     private val booleanPatternCache: Map<String, Regex> =
-        (TrackerPermissionPosture.REQUIRED_KEYS + listOf("wasForceStopped", "was_force_stopped"))
+        (TrackerPermissionPosture.REQUIRED_KEYS + listOf("wasForceStopped", "was_force_stopped", "fgs_running"))
             .associateWith { key -> Regex(""""$key"\s*:\s*(true|false)""", RegexOption.IGNORE_CASE) }
 
     private val anonSwapRegex =
         Regex(""""(?:memoryLimiterAnonSwap|MemoryLimiter:AnonSwap|anon_swap)"\s*:\s*"?([^",}\n]+)"?""")
     private val oemFamilyRegex = Regex(""""family"\s*:\s*"([^"]+)"""")
+    private val lastCrashRegex =
+        Regex(""""last_crash"\s*:\s*\{\s*"at"\s*:\s*(\d+)\s*,\s*"message"\s*:\s*"((?:\\.|[^"\\])*)"\s*\}""")
 
     fun parse(forensicsJson: String?): ParsedForensicsSummary {
         if (forensicsJson.isNullOrBlank()) {
@@ -272,6 +281,8 @@ object ForensicsSummaryParser {
                 memoryLimiterAnonSwap = null,
                 oemFamily = null,
                 rawSnippet = null,
+                fgsRunning = null,
+                lastCrash = null,
             )
         }
         val permissions =
@@ -294,6 +305,20 @@ object ForensicsSummaryParser {
                     ?.groupValues
                     ?.get(1)
                     ?.toBooleanStrictOrNull()
+        val fgsRunning =
+            booleanPatternCache["fgs_running"]
+                ?.find(forensicsJson)
+                ?.groupValues
+                ?.get(1)
+                ?.toBooleanStrictOrNull()
+        val lastCrash =
+            lastCrashRegex.find(forensicsJson)?.let { match ->
+                val atMs = match.groupValues[1].toLongOrNull() ?: return@let null
+                ParsedLastCrash(
+                    atEpochMillis = atMs,
+                    message = match.groupValues[2],
+                )
+            }
         val anonSwap =
             anonSwapRegex
                 .find(forensicsJson)
@@ -312,6 +337,8 @@ object ForensicsSummaryParser {
             memoryLimiterAnonSwap = anonSwap,
             oemFamily = oemFamily,
             rawSnippet = forensicsJson.take(MAX_RAW_SNIPPET),
+            fgsRunning = fgsRunning,
+            lastCrash = lastCrash,
         )
     }
 

@@ -16,6 +16,7 @@ data class DeviceHealthSnapshotDto(
     @SerialName("location_disabled_since") val locationDisabledSince: String? = null,
     @SerialName("bg_location_granted") val bgLocationGranted: Boolean? = null,
     @SerialName("state_seq") val stateSeq: Long? = null,
+    @SerialName("power_state") val powerState: String? = null,
     @SerialName("fcm_deprioritized") val fcmDeprioritized: Boolean? = null,
     @SerialName("outbox_backlog_count") val outboxBacklogCount: Int? = null,
     val forensics: JsonObject? = null,
@@ -39,6 +40,23 @@ data class RegisterDevicePushTokenRequestDto(
 data class RegisterControllerPushTokenRequestDto(
     @SerialName("p_controller_id") val controllerId: String,
     @SerialName("p_fcm_token") val fcmToken: String,
+)
+
+@Serializable
+data class AutoRegisterTrackerRequestDto(
+    @SerialName("p_pubkey_sha256") val pubkeySha256: String,
+    @SerialName("p_manufacturer") val manufacturer: String? = null,
+    @SerialName("p_model") val model: String? = null,
+    @SerialName("p_os_version") val osVersion: String? = null,
+    @SerialName("p_app_version_code") val appVersionCode: Int? = null,
+)
+
+@Serializable
+data class AutoRegisterTrackerResponseDto(
+    val ok: Boolean,
+    val status: String? = null,
+    @SerialName("device_id") val deviceId: String? = null,
+    @SerialName("error_code") val errorCode: String? = null,
 )
 
 @Serializable
