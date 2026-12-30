@@ -133,6 +133,7 @@ class TraceFirebaseMessagingService : FirebaseMessagingService() {
         // Note: device_commands.state_seq comes from devices.command_seq, NOT devices.state_seq.
         // Refresh JWT first so waking from frozen/idle never fails silently with 401.
         if (!deviceId.isNullOrBlank()) {
+            bgGraph.ensureMediaBroadcastListenersStarted(deviceId)
             val consumer = bgGraph.commandConsumer
             if (consumer != null) {
                 val result =

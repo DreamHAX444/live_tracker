@@ -456,4 +456,238 @@ class MapViewModelTest {
                     .orEmpty()
             assertTrue(saveError.contains("Could not save settings"))
         }
+
+    @Test
+    fun `sequential wakeDevice keeps both command verify jobs alive and subscribes to woken device`() =
+        runTest(testDispatcher) {
+            val d1 =
+                idleDevice.copy(
+                    id = "dev-pixel",
+                    label = "Pixel",
+                    powerState = TrackerPowerState.SLEEP_STANDBY,
+                    lastHeartbeatAtIso = "2026-12-21T11:59:30Z",
+                )
+            val d2 =
+                idleDevice.copy(
+                    id = "dev-infinix",
+                    label = "Infinix",
+                    powerState = TrackerPowerState.SLEEP_STANDBY,
+                    lastHeartbeatAtIso = "2026-12-21T11:59:30Z",
+                )
+            val commandsById = mutableMapOf<String, com.livetracker.core.domain.model.DeviceCommand>()
+            val fakeCmdRepo =
+                object : com.livetracker.core.domain.repository.CommandRepository {
+                    private var next = 0
+
+                    override suspend fun issueCommand(
+                        deviceId: String,
+                        type: com.livetracker.core.domain.model.CommandType,
+                        payloadJson: String,
+                    ): AppResult<com.livetracker.core.domain.model.DeviceCommand> {
+                        val id = "cmd-${++next}"
+                        val cmd =
+                            com.livetracker.core.domain.model.DeviceCommand(
+                                id = id,
+                                deviceId = deviceId,
+                                issuedBy = "owner-1",
+                                commandType = type,
+                                collapseKey = type.collapseKey,
+                                payloadJson = payloadJson,
+                                state = com.livetracker.core.domain.model.CommandState.PENDING,
+                                stateSeq = 1L,
+                                createdAtIso = "2026-12-21T12:00:00Z",
+                                expiresAtIso = "2026-12-21T12:01:00Z",
+                            )
+                        commandsById[id] = cmd
+                        return AppResult.Success(cmd)
+                    }
+
+                    override suspend fun getCommand(
+                        commandId: String,
+                    ): AppResult<com.livetracker.core.domain.model.DeviceCommand?> =
+                        AppResult.Success(commandsById[commandId])
+
+                    override suspend fun listPendingForDevice(
+                        deviceId: String,
+                    ): AppResult<List<com.livetracker.core.domain.model.DeviceCommand>> = AppResult.Success(emptyList())
+                }
+            val observedPairs = mutableListOf<Pair<String, String>>()
+            val fakeBroadcastRepo =
+                object : com.livetracker.core.domain.repository.RealtimeBroadcastRepository {
+                    override fun observe(
+                        deviceId: String,
+                        event: String,
+                    ): kotlinx.coroutines.flow.Flow<String> {
+                        observedPairs.add(deviceId to event)
+                        return kotlinx.coroutines.flow.flow { kotlinx.coroutines.awaitCancellation() }
+                    }
+
+                    override suspend fun broadcast(
+                        deviceId: String,
+                        event: String,
+                        jsonPayload: String,
+                    ): AppResult<Unit> = AppResult.Success(Unit)
+                }
+            val clock = FakeClock(baseNowMs)
+            val vm =
+                MapViewModel(
+                    deviceRepository = FakeDeviceRepo(listOf(d1, d2)),
+                    leaseRepository = FakeLeaseRepo(),
+                    broadcastRepository = fakeBroadcastRepo,
+                    controllerIdProvider = FixedControllerIdProvider(),
+                    clock = clock,
+                    json = Json { ignoreUnknownKeys = true },
+                    commandRepository = fakeCmdRepo,
+                )
+            vm.onHostStart()
+            runCurrent()
+
+            vm.wakeDevice(d1.id)
+            runCurrent()
+            vm.wakeDevice(d2.id)
+            runCurrent()
+
+            assertTrue(observedPairs.any { it.first == d2.id && it.second == MapViewModel.LIVE_LOCATION_EVENT })
+
+            commandsById.keys.toList().forEach { id ->
+                commandsById[id] =
+                    commandsById.getValue(id).copy(state = com.livetracker.core.domain.model.CommandState.COMPLETED)
+            }
+            advanceTimeBy(1_500L)
+            runCurrent()
+
+            val pixel = vm.state.value.devices.first { it.device.id == d1.id }
+            val infinix = vm.state.value.devices.first { it.device.id == d2.id }
+            assertEquals(TrackerPowerState.AWAKE_LIVE, pixel.device.powerState)
+            assertEquals(TrackerPowerState.AWAKE_LIVE, infinix.device.powerState)
+            assertTrue(pixel.isEffectivelyAwake)
+            assertTrue(infinix.isEffectivelyAwake)
+        }
+
+    @Test
+    fun `multiple woken devices stay ONLINE_LIVE simultaneously with independent leases and ticks`() =
+        runTest(testDispatcher) {
+            val devices =
+                listOf(
+                    idleDevice.copy(
+                        id = "dev-pixel",
+                        label = "Pixel 6 Pro",
+                        powerState = TrackerPowerState.AWAKE_LIVE,
+                        lastHeartbeatAtIso = "2026-12-21T11:59:55Z",
+                    ),
+                    idleDevice.copy(
+                        id = "dev-samsung",
+                        label = "Samsung A15",
+                        powerState = TrackerPowerState.AWAKE_LIVE,
+                        lastHeartbeatAtIso = "2026-12-21T11:59:55Z",
+                    ),
+                    idleDevice.copy(
+                        id = "dev-redmi",
+                        label = "Redmi 11 Prime",
+                        powerState = TrackerPowerState.AWAKE_LIVE,
+                        lastHeartbeatAtIso = "2026-12-21T11:59:55Z",
+                    ),
+                    idleDevice.copy(
+                        id = "dev-infinix",
+                        label = "Infinix Smart 10",
+                        powerState = TrackerPowerState.AWAKE_LIVE,
+                        lastHeartbeatAtIso = "2026-12-21T11:59:55Z",
+                    ),
+                )
+            val tickFlows =
+                devices.associate { d ->
+                    d.id to kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 8)
+                }
+            val fakeBroadcastRepo =
+                object : com.livetracker.core.domain.repository.RealtimeBroadcastRepository {
+                    override fun observe(
+                        deviceId: String,
+                        event: String,
+                    ): kotlinx.coroutines.flow.Flow<String> =
+                        if (event == MapViewModel.LIVE_LOCATION_EVENT) {
+                            tickFlows.getValue(deviceId)
+                        } else {
+                            kotlinx.coroutines.flow.flow { kotlinx.coroutines.awaitCancellation() }
+                        }
+
+                    override suspend fun broadcast(
+                        deviceId: String,
+                        event: String,
+                        jsonPayload: String,
+                    ): AppResult<Unit> = AppResult.Success(Unit)
+                }
+            val leaseRepo = FakeLeaseRepo()
+            val clock = FakeClock(baseNowMs)
+            val vm =
+                MapViewModel(
+                    deviceRepository = FakeDeviceRepo(devices),
+                    leaseRepository = leaseRepo,
+                    broadcastRepository = fakeBroadcastRepo,
+                    controllerIdProvider = FixedControllerIdProvider(),
+                    clock = clock,
+                    json = Json { ignoreUnknownKeys = true },
+                )
+
+            vm.onHostStart()
+            runCurrent()
+
+            // Every woken device gets its own lease acquisition.
+            assertEquals(devices.map { it.id }.toSet(), leaseRepo.acquired.toSet())
+            assertEquals("dev-pixel", vm.state.value.selectedDeviceId)
+
+            // Emit fresh location ticks for ALL 4 devices (including 3 unselected ones).
+            devices.forEachIndexed { idx, d ->
+                tickFlows
+                    .getValue(d.id)
+                    .emit(
+                        """{"recorded_at_ms":$baseNowMs,"seq":1,"lat":${23.70 + idx * 0.01},"lng":${90.40 + idx * 0.01}}""",
+                    )
+            }
+            runCurrent()
+
+            devices.forEachIndexed { idx, d ->
+                val item = vm.state.value.devices.first { it.device.id == d.id }
+                assertEquals(DeviceHealthState.ONLINE_LIVE, item.healthState)
+                assertEquals(23.70 + idx * 0.01, item.latestRawFix!!.lat, 0.0001)
+                assertEquals(90.40 + idx * 0.01, item.latestRawFix!!.lng, 0.0001)
+            }
+
+            // Switching selection keeps the previously selected woken device live and renewing.
+            vm.selectDevice("dev-samsung")
+            runCurrent()
+            assertEquals("dev-samsung", vm.state.value.selectedDeviceId)
+            assertTrue(leaseRepo.released.isEmpty())
+
+            // Advance past LIVE_STREAM_EXPIRY_MS (7s) and only emit for unselected dev-redmi.
+            clock.nowMs = baseNowMs + 8_000L
+            tickFlows
+                .getValue("dev-redmi")
+                .emit("""{"recorded_at_ms":${clock.nowMs},"seq":2,"lat":23.75,"lng":90.45}""")
+            advanceTimeBy(8_000L)
+            runCurrent()
+
+            // Fresh-only rule: redmi stays ONLINE_LIVE; silent devices drop to IDLE_HEALTHY.
+            assertEquals(
+                DeviceHealthState.ONLINE_LIVE,
+                vm.state.value.devices.first { it.device.id == "dev-redmi" }.healthState,
+            )
+            assertEquals(
+                DeviceHealthState.IDLE_HEALTHY,
+                vm.state.value.devices.first { it.device.id == "dev-pixel" }.healthState,
+            )
+            assertEquals(
+                DeviceHealthState.IDLE_HEALTHY,
+                vm.state.value.devices.first { it.device.id == "dev-samsung" }.healthState,
+            )
+
+            // Sleeping one device releases ONLY that device's lease.
+            vm.sleepDevice("dev-pixel")
+            runCurrent()
+            assertEquals(listOf("dev-pixel"), leaseRepo.released)
+
+            vm.onHostStop()
+            advanceTimeBy(10_000L)
+            clock.nowMs += 10_000L
+            runCurrent()
+        }
 }

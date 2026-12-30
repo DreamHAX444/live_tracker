@@ -1,4 +1,4 @@
-package com.livetracker.feature.map
+package com.livetracker.core.designsystem.theme
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -10,13 +10,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.serialization.Serializable
 
 /**
  * Controller-only local theme choice (persisted in Tink-encrypted DataStore, never synced).
  * Read and applied before the first frame so there is zero startup theme flash.
+ *
+ * Hoisted from `:feature:map` to `:core:design-system` so Sign-in, PIN, Loading, Map,
+ * Profile, and Updates all share this single canonical token source with zero forks.
  */
-@Serializable
 enum class AppThemeMode(
     val displayName: String,
     val subtitle: String,
@@ -36,8 +37,8 @@ enum class AppThemeMode(
 }
 
 /**
- * Single source of truth for ALL new User Settings / Profile / Theme / Updates Summary / Users
- * screens. Zero hard-coded colors anywhere in those screens.
+ * Single source of truth for ALL controller surfaces (Sign-in, PIN, Loading, Map,
+ * User Settings / Profile / Theme / Updates / Users). Zero hard-coded colors anywhere else.
  */
 @Immutable
 data class TraceSettingsColors(
@@ -66,6 +67,12 @@ data class TraceSettingsColors(
     val buttonDisabledText: Color,
     val ripple: Color,
     val scrim: Color,
+    val sessionVideoBackground: Color,
+    val overlayIconButtonBackground: Color,
+    val overlayIconButtonContent: Color,
+    val applyingStateText: Color,
+    val appliedStateText: Color,
+    val spamGuardDisabledBackground: Color,
     val isDark: Boolean,
     val isPitchBlack: Boolean,
 )
@@ -97,6 +104,12 @@ private val DarkSettingsColors =
         buttonDisabledText = Color(0xFF6B7280),
         ripple = Color(0x26FFFFFF),
         scrim = Color(0x66000000),
+        sessionVideoBackground = Color(0xFF0B0D12),
+        overlayIconButtonBackground = Color(0x9914181F),
+        overlayIconButtonContent = Color(0xFFFFFFFF),
+        applyingStateText = Color(0xFFE08A3C),
+        appliedStateText = Color(0xFF43A673),
+        spamGuardDisabledBackground = Color(0xFF23262C),
         isDark = true,
         isPitchBlack = false,
     )
@@ -128,6 +141,12 @@ private val LightSettingsColors =
         buttonDisabledText = Color(0xFF8A919E),
         ripple = Color(0x1A000000),
         scrim = Color(0x52000000),
+        sessionVideoBackground = Color(0xFF0F1218),
+        overlayIconButtonBackground = Color(0xB3111318),
+        overlayIconButtonContent = Color(0xFFFFFFFF),
+        applyingStateText = Color(0xFFB5661C),
+        appliedStateText = Color(0xFF2A7D54),
+        spamGuardDisabledBackground = Color(0xFFE2E5EB),
         isDark = false,
         isPitchBlack = false,
     )
@@ -159,6 +178,12 @@ private val PitchBlackSettingsColors =
         buttonDisabledText = Color(0xFF666666),
         ripple = Color(0x33FFFFFF),
         scrim = Color(0x99000000),
+        sessionVideoBackground = Color(0xFF000000),
+        overlayIconButtonBackground = Color(0xB3000000),
+        overlayIconButtonContent = Color(0xFFFFFFFF),
+        applyingStateText = Color(0xFFE08A3C),
+        appliedStateText = Color(0xFF43A673),
+        spamGuardDisabledBackground = Color(0xFF141414),
         isDark = true,
         isPitchBlack = true,
     )

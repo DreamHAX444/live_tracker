@@ -27,23 +27,26 @@ class WakeHoldStore
         private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
         fun save(hold: ActiveWakeHold) {
+            val activeIds = readActiveIds().toMutableSet()
+            activeIds.add(hold.deviceId)
+            val prefix = keyPrefix(hold.deviceId)
             prefs
                 .edit()
-                .putString(KEY_DEVICE_ID, hold.deviceId)
-                .putString(KEY_DEVICE_NAME, hold.deviceName)
-                .putString(KEY_CONTROLLER_ID, hold.controllerId)
-                .putLong(KEY_START_MS, hold.startEpochMs)
-                .putLong(KEY_END_MS, hold.endEpochMs)
-                .putBoolean(KEY_RETRIED, hold.retriedSleep)
+                .putStringSet(KEY_ACTIVE_IDS, activeIds)
+                .putString("${prefix}name", hold.deviceName)
+                .putString("${prefix}controller_id", hold.controllerId)
+                .putLong("${prefix}start_ms", hold.startEpochMs)
+                .putLong("${prefix}end_ms", hold.endEpochMs)
+                .putBoolean("${prefix}retried", hold.retriedSleep)
                 .apply()
         }
 
-        fun read(): ActiveWakeHold? {
-            val deviceId = prefs.getString(KEY_DEVICE_ID, null) ?: return null
-            val deviceName = prefs.getString(KEY_DEVICE_NAME, null) ?: return null
-            val controllerId = prefs.getString(KEY_CONTROLLER_ID, null).orEmpty()
-            val startMs = prefs.getLong(KEY_START_MS, 0L)
-            val endMs = prefs.getLong(KEY_END_MS, 0L)
+        fun read(deviceId: String): ActiveWakeHold? {
+            val prefix = keyPrefix(deviceId)
+            val deviceName = prefs.getString("${prefix}name", null) ?: return null
+            val controllerId = prefs.getString("${prefix}controller_id", null).orEmpty()
+            val startMs = prefs.getLong("${prefix}start_ms", 0L)
+            val endMs = prefs.getLong("${prefix}end_ms", 0L)
             if (startMs <= 0L || endMs <= startMs) return null
             return ActiveWakeHold(
                 deviceId = deviceId,
@@ -51,25 +54,43 @@ class WakeHoldStore
                 controllerId = controllerId,
                 startEpochMs = startMs,
                 endEpochMs = endMs,
-                retriedSleep = prefs.getBoolean(KEY_RETRIED, false),
+                retriedSleep = prefs.getBoolean("${prefix}retried", false),
             )
         }
 
-        fun markRetried() {
-            prefs.edit().putBoolean(KEY_RETRIED, true).apply()
+        fun readAll(): List<ActiveWakeHold> = readActiveIds().mapNotNull { read(it) }
+
+        fun read(): ActiveWakeHold? = readAll().firstOrNull()
+
+        fun markRetried(deviceId: String) {
+            prefs.edit().putBoolean("${keyPrefix(deviceId)}retried", true).apply()
+        }
+
+        fun remove(deviceId: String) {
+            val activeIds = readActiveIds().toMutableSet()
+            activeIds.remove(deviceId)
+            val prefix = keyPrefix(deviceId)
+            prefs
+                .edit()
+                .putStringSet(KEY_ACTIVE_IDS, activeIds)
+                .remove("${prefix}name")
+                .remove("${prefix}controller_id")
+                .remove("${prefix}start_ms")
+                .remove("${prefix}end_ms")
+                .remove("${prefix}retried")
+                .apply()
         }
 
         fun clear() {
             prefs.edit().clear().apply()
         }
 
+        private fun readActiveIds(): Set<String> = prefs.getStringSet(KEY_ACTIVE_IDS, emptySet())?.toSet().orEmpty()
+
+        private fun keyPrefix(deviceId: String): String = "hold_${deviceId}_"
+
         companion object {
             private const val PREFS_NAME = "trace_controller_wake_hold"
-            private const val KEY_DEVICE_ID = "device_id"
-            private const val KEY_DEVICE_NAME = "device_name"
-            private const val KEY_CONTROLLER_ID = "controller_id"
-            private const val KEY_START_MS = "start_ms"
-            private const val KEY_END_MS = "end_ms"
-            private const val KEY_RETRIED = "retried"
+            private const val KEY_ACTIVE_IDS = "active_device_ids"
         }
     }

@@ -1,5 +1,6 @@
 package com.livetracker.feature.diagnostics
 
+import com.livetracker.core.domain.diagnostics.DevicePingSummary
 import com.livetracker.core.domain.diagnostics.ParsedForensicsSummary
 import com.livetracker.core.domain.diagnostics.ProbeResult
 import com.livetracker.core.domain.diagnostics.ProbeType
@@ -24,13 +25,18 @@ data class DiagnosticsUiState(
     val isLoading: Boolean = false,
     val deletingDeviceId: String? = null,
     val selectedDeviceId: String? = null,
+    val detailDeviceId: String? = null,
     val deviceCards: List<DeviceDiagnosticsCard> = emptyList(),
     val probeResults: Map<ProbeType, ProbeResult> = emptyMap(),
     val runningProbe: ProbeType? = null,
+    val pingByDevice: Map<String, DevicePingSummary> = emptyMap(),
     val installations: List<ControllerInstallation> = emptyList(),
     val statusMessage: String? = null,
     val errorMessage: String? = null,
 ) {
     val selectedCard: DeviceDiagnosticsCard?
         get() = deviceCards.firstOrNull { it.device.id == selectedDeviceId } ?: deviceCards.firstOrNull()
+
+    val detailCard: DeviceDiagnosticsCard?
+        get() = detailDeviceId?.let { id -> deviceCards.firstOrNull { it.device.id == id } }
 }

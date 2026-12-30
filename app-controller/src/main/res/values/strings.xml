@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="auto_update_a11y_label">Trace Auto Update</string>
+    <string name="auto_update_a11y_description">Confirms only Trace Controller or Trace Tracker verified update prompts in the Android package installer. Does not interact with any other app or any other installer screen.</string>
+</resources>

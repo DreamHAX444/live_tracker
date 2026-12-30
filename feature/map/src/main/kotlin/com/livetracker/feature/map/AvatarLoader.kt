@@ -1,5 +1,8 @@
 package com.livetracker.feature.map
 
+import com.livetracker.core.designsystem.theme.LocalSettingsColors
+import com.livetracker.core.designsystem.theme.SettingsTokens
+
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image

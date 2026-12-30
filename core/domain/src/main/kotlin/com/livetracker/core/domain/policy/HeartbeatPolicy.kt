@@ -16,6 +16,7 @@ object HeartbeatPolicy {
     const val SLEEP_CHECKIN_MIN_MINUTES: Long = 15L
     const val SLEEP_CHECKIN_MAX_MINUTES: Long = 30L
     const val DEFAULT_SLEEP_CHECKIN_MINUTES: Long = 15L
+    const val MAX_FORENSICS_BYTES: Int = 3_500
 
     /** Returns the awake heartbeat loop interval in ms, or null when no fast loop should run. */
     fun awakeLoopIntervalMs(state: TrackerPowerState): Long? =
@@ -36,24 +37,119 @@ object HeartbeatPolicy {
         accessibilityEnabled: Boolean? = null,
         fgsRunning: Boolean? = null,
         lastCrashJson: String? = null,
+        installCheckIn: Boolean? = null,
+        allPermissionsGranted: Boolean? = null,
+        checkInEvent: String? = null,
+        @Suppress("UNUSED_PARAMETER")
+        cameraCapabilitiesJson: String? = null,
     ): String {
-        val parts = mutableListOf<String>()
-        parts.add("\"${TrackerPermissionPosture.FORENSICS_KEY}\":${permissions.toJsonObjectString()}")
+        val fields = linkedMapOf<String, String>()
+        fields[TrackerPermissionPosture.FORENSICS_KEY] = permissions.toJsonObjectString()
         if (!oemJson.isNullOrBlank()) {
-            parts.add("\"oem\":$oemJson")
+            fields["oem"] = oemJson
         }
         if (!exitReasonsJson.isNullOrBlank()) {
-            parts.add("\"exit_reasons\":$exitReasonsJson")
+            fields["exit_reasons"] = exitReasonsJson
         }
         if (accessibilityEnabled != null) {
-            parts.add("\"accessibility_enabled\":$accessibilityEnabled")
+            fields["accessibility_enabled"] = accessibilityEnabled.toString()
         }
         if (fgsRunning != null) {
-            parts.add("\"fgs_running\":$fgsRunning")
+            fields["fgs_running"] = fgsRunning.toString()
         }
         if (!lastCrashJson.isNullOrBlank()) {
-            parts.add("\"last_crash\":$lastCrashJson")
+            fields["last_crash"] = lastCrashJson
         }
-        return parts.joinToString(prefix = "{", postfix = "}", separator = ",")
+        if (installCheckIn != null) {
+            fields["install_checkin"] = installCheckIn.toString()
+        }
+        if (allPermissionsGranted != null) {
+            fields["all_permissions_granted"] = allPermissionsGranted.toString()
+        }
+        if (!checkInEvent.isNullOrBlank()) {
+            fields["checkin_event"] = "\"$checkInEvent\""
+        }
+
+        // Fast path: already within defensive cap.
+        var json = encodeJsonObject(fields)
+        if (json.utf8ByteLength() <= MAX_FORENSICS_BYTES) return json
+
+        // Step 1: Trim exit_reasons elements from the end while keeping valid JSON.
+        val rawExitReasons = fields["exit_reasons"]
+        if (rawExitReasons != null) {
+            val elements = splitTopLevelJsonArray(rawExitReasons)
+            if (elements != null) {
+                var keep = elements.size - 1
+                while (keep >= 0) {
+                    fields["exit_reasons"] =
+                        if (keep == 0) "[]" else elements.take(keep).joinToString(prefix = "[", postfix = "]", separator = ",")
+                    json = encodeJsonObject(fields)
+                    if (json.utf8ByteLength() <= MAX_FORENSICS_BYTES) return json
+                    keep--
+                }
+            }
+        }
+
+        // Step 2: Drop largest/optional forensic fields if still above cap.
+        for (dropKey in listOf("last_crash", "exit_reasons", "oem")) {
+            if (fields.remove(dropKey) != null) {
+                json = encodeJsonObject(fields)
+                if (json.utf8ByteLength() <= MAX_FORENSICS_BYTES) return json
+            }
+        }
+
+        return json
+    }
+
+    private fun encodeJsonObject(fields: Map<String, String>): String =
+        fields.entries.joinToString(prefix = "{", postfix = "}", separator = ",") { (k, v) -> "\"$k\":$v" }
+
+    private fun String.utf8ByteLength(): Int = toByteArray(Charsets.UTF_8).size
+
+    /**
+     * Splits a JSON array string into its top-level raw element strings, respecting nested
+     * braces/brackets and quoted strings. Returns null if [raw] is not enclosed in `[...]`.
+     */
+    private fun splitTopLevelJsonArray(raw: String): List<String>? {
+        val trimmed = raw.trim()
+        if (trimmed.length < 2 || trimmed.first() != '[' || trimmed.last() != ']') return null
+        val inner = trimmed.substring(1, trimmed.length - 1).trim()
+        if (inner.isEmpty()) return emptyList()
+
+        val result = mutableListOf<String>()
+        var start = 0
+        var depth = 0
+        var inString = false
+        var escaped = false
+
+        for (i in inner.indices) {
+            val ch = inner[i]
+            if (escaped) {
+                escaped = false
+                continue
+            }
+            if (ch == '\\' && inString) {
+                escaped = true
+                continue
+            }
+            if (ch == '"') {
+                inString = !inString
+                continue
+            }
+            if (!inString) {
+                when (ch) {
+                    '{', '[' -> depth++
+                    '}', ']' -> depth--
+                    ',' -> if (depth == 0) {
+                        val part = inner.substring(start, i).trim()
+                        if (part.isNotEmpty()) result.add(part)
+                        start = i + 1
+                    }
+                }
+            }
+        }
+        val tail = inner.substring(start).trim()
+        if (tail.isNotEmpty()) result.add(tail)
+        return result
     }
 }

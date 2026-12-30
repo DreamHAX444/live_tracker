@@ -1,5 +1,9 @@
 package com.livetracker.feature.map
 
+import com.livetracker.core.designsystem.theme.AppThemeMode
+import com.livetracker.core.designsystem.theme.SettingsTokens
+import com.livetracker.core.designsystem.theme.TraceSettingsColors
+
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -44,6 +48,7 @@ import java.util.logging.Logger
 
 private const val DEVICES_SOURCE_ID = "trace-devices-source"
 private const val DEVICES_LAYER_ID = "trace-devices-layer"
+private const val DEVICES_LABEL_LAYER_ID = "trace-devices-label-layer"
 private const val PULSE_SOURCE_ID = "trace-wake-pulse-source"
 private const val PULSE_LAYER_ID = "trace-wake-pulse-layer"
 private const val ICON_PROP = "icon_key"
@@ -53,6 +58,9 @@ private const val MARKER_SIZE_PX = 64
 private const val DEFAULT_ZOOM = 13.8
 private const val SLEEP_ZOOM_OFFSET = 1.1
 private const val ICON_SIZE_SCALE = 0.85f
+private const val LABEL_TEXT_SIZE_SP = 11.5f
+private const val LABEL_TEXT_OFFSET_Y = 1.85f
+private const val LABEL_HALO_WIDTH = 1.6f
 private const val DEFAULT_LAT = 23.4706
 private const val DEFAULT_LNG = 91.1679
 private const val FLEET_BOUNDS_PADDING_PX = 160
@@ -474,6 +482,23 @@ private fun registerMarkerAssets(
             ),
         )
     }
+    if (style.getLayer(DEVICES_LABEL_LAYER_ID) == null) {
+        style.addLayer(
+            SymbolLayer(DEVICES_LABEL_LAYER_ID, DEVICES_SOURCE_ID).withProperties(
+                PropertyFactory.textField("{$LABEL_PROP}"),
+                PropertyFactory.textFont(arrayOf("Noto Sans Regular")),
+                PropertyFactory.textSize(LABEL_TEXT_SIZE_SP),
+                PropertyFactory.textColor(colors.textPrimary.toArgb()),
+                PropertyFactory.textHaloColor(colors.background.toArgb()),
+                PropertyFactory.textHaloWidth(LABEL_HALO_WIDTH),
+                PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
+                PropertyFactory.textOffset(arrayOf(0f, LABEL_TEXT_OFFSET_Y)),
+                PropertyFactory.textAllowOverlap(true),
+                PropertyFactory.textIgnorePlacement(true),
+                PropertyFactory.textRotationAlignment(Property.TEXT_ROTATION_ALIGNMENT_VIEWPORT),
+            ),
+        )
+    }
 }
 
 private fun updateDeviceSource(
@@ -493,9 +518,15 @@ private fun updateDeviceSource(
                 } else {
                     item.healthState
                 }
+            val labelText =
+                if (displayState == DeviceHealthState.ONLINE_LIVE) {
+                    "${item.device.label} · Live"
+                } else {
+                    "${item.device.label} · Last known"
+                }
             val feature = Feature.fromGeometry(Point.fromLngLat(pos.lng, pos.lat), null, item.device.id)
             feature.addStringProperty(ICON_PROP, markerIconKey(displayState, item.isLocationOff))
-            feature.addStringProperty(LABEL_PROP, item.device.label)
+            feature.addStringProperty(LABEL_PROP, labelText)
             feature.addNumberProperty(BEARING_PROP, pos.bearingDeg?.toDouble() ?: 0.0)
             feature
         }

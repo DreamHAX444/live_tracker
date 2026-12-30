@@ -12,6 +12,8 @@ import java.util.logging.Logger
 /**
  * Non-exported receiver for Controller `PackageInstaller` session results (C8).
  * Handles `STATUS_PENDING_USER_ACTION` confirmation intents, success, and logged failures.
+ * Terminal outcomes (success / failure / user cancel) consume the one-shot auto-click guard so
+ * the same version can never auto-click twice.
  */
 class ControllerInstallResultReceiver : BroadcastReceiver() {
     override fun onReceive(
@@ -20,6 +22,8 @@ class ControllerInstallResultReceiver : BroadcastReceiver() {
     ) {
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+        val sessionId = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
+        val guardStore = AutoUpdateGuardStore(context)
         when (status) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 val confirmIntent =
@@ -36,11 +40,15 @@ class ControllerInstallResultReceiver : BroadcastReceiver() {
                 }
             }
 
-            PackageInstaller.STATUS_SUCCESS ->
+            PackageInstaller.STATUS_SUCCESS -> {
                 logger.info("Controller self-update succeeded.")
+                guardStore.consumePendingBySession(sessionId, "install_success")
+            }
 
-            else ->
+            else -> {
                 logger.warning("Controller self-update failed (status=$status, message=$message).")
+                guardStore.consumePendingBySession(sessionId, "install_failed_or_cancelled")
+            }
         }
     }
 

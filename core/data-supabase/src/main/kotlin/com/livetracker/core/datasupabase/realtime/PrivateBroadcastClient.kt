@@ -52,17 +52,12 @@ class PrivateBroadcastClient(
     ): Flow<String> =
         flow {
             val topic = liveChannelName(deviceId)
-            val entry = acquireObservedChannel(topic)
+            val entry = acquireAndSubscribeObservedChannel(topic)
             try {
                 val messages =
                     entry.channel
                         .broadcastFlow<JsonObject>(event = event)
                         .map { it.toString() }
-                if (entry.channel.status.value != RealtimeChannel.Status.SUBSCRIBED) {
-                    withTimeout(SUBSCRIBE_TIMEOUT_MS) {
-                        entry.channel.subscribe(blockUntilSubscribed = true)
-                    }
-                }
                 emitAll(messages)
             } finally {
                 withContext(NonCancellable) {
@@ -71,25 +66,41 @@ class PrivateBroadcastClient(
             }
         }
 
-    private suspend fun acquireObservedChannel(topic: String): SharedObservedChannel =
+    private suspend fun acquireAndSubscribeObservedChannel(topic: String): SharedObservedChannel =
         observeMutex.withLock {
             val existing = observedChannels[topic]
-            if (existing != null) {
-                existing.refCount += 1
-                existing
-            } else {
-                val channel =
-                    client.channel(topic) {
-                        isPrivate = true
-                        broadcast {
-                            receiveOwnBroadcasts = false
-                            acknowledgeBroadcasts = false
+            val entry =
+                if (existing != null) {
+                    existing.refCount += 1
+                    existing
+                } else {
+                    val channel =
+                        client.channel(topic) {
+                            isPrivate = true
+                            broadcast {
+                                receiveOwnBroadcasts = false
+                                acknowledgeBroadcasts = false
+                            }
                         }
+                    SharedObservedChannel(channel = channel, refCount = 1).also {
+                        observedChannels[topic] = it
                     }
-                val entry = SharedObservedChannel(channel = channel, refCount = 1)
-                observedChannels[topic] = entry
-                entry
+                }
+            if (entry.channel.status.value != RealtimeChannel.Status.SUBSCRIBED) {
+                try {
+                    withTimeout(SUBSCRIBE_TIMEOUT_MS) {
+                        client.realtime.connect()
+                        entry.channel.subscribe(blockUntilSubscribed = true)
+                    }
+                } catch (e: Throwable) {
+                    entry.refCount -= 1
+                    if (entry.refCount <= 0 && observedChannels[topic] === entry) {
+                        observedChannels.remove(topic)
+                    }
+                    throw e
+                }
             }
+            entry
         }
 
     private suspend fun releaseObservedChannel(
@@ -140,6 +151,7 @@ class PrivateBroadcastClient(
                 }
             if (channel.status.value != RealtimeChannel.Status.SUBSCRIBED) {
                 withTimeout(SUBSCRIBE_TIMEOUT_MS) {
+                    client.realtime.connect()
                     channel.subscribe(blockUntilSubscribed = true)
                 }
             }

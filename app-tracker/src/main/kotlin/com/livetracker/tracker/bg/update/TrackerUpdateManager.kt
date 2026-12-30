@@ -13,6 +13,8 @@ import com.livetracker.core.domain.model.AppId
 import com.livetracker.core.domain.model.AppRelease
 import com.livetracker.core.domain.model.DeviceUpdateStatus
 import com.livetracker.core.domain.model.UpdateStatus
+import com.livetracker.core.domain.update.ArmedUpdateTarget
+import com.livetracker.core.domain.update.AutoUpdateClickPolicy
 import com.livetracker.core.domain.update.ReleaseVerifier
 import java.io.File
 import java.io.IOException
@@ -96,6 +98,7 @@ class TrackerUpdateManager(
                     apkFile = apkFile,
                     deviceId = deviceId,
                     releaseId = release.id,
+                    versionCode = release.versionCode,
                     apkTargetSdk = apkTargetSdk,
                     minOsTargetSdkFloor = minOsTargetSdkFloor,
                     callbackAction = statusCallbackIntentAction,
@@ -150,6 +153,7 @@ class TrackerUpdateManager(
         apkFile: File,
         deviceId: String,
         releaseId: String,
+        versionCode: Int,
         apkTargetSdk: Int,
         minOsTargetSdkFloor: Int,
         callbackAction: String,
@@ -164,7 +168,7 @@ class TrackerUpdateManager(
             )
 
         val tier = chooseInstallTier(eligibility)
-        return commitPackageInstallerSession(apkFile, tier, deviceId, releaseId, callbackAction)
+        return commitPackageInstallerSession(apkFile, tier, deviceId, releaseId, versionCode, callbackAction)
     }
 
     // Note: Intentionally duplicated with feature/updates StockPackageInstallerRunner (no shared Android
@@ -174,6 +178,7 @@ class TrackerUpdateManager(
         tier: InstallTier,
         deviceId: String,
         releaseId: String,
+        versionCode: Int,
         callbackAction: String,
     ): AppResult<UpdateInstallResult> {
         val installer = appContext.packageManager.packageInstaller
@@ -206,6 +211,22 @@ class TrackerUpdateManager(
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
                 )
             session.commit(pendingIntent.intentSender)
+        }
+
+        // Arm the one-shot auto-click guard ONLY for the manual-confirmation tier: the prompt
+        // is expected within CONFIRM_WINDOW_GRACE_MS of this commit. Silent tier never arms.
+        if (tier == InstallTier.MANUAL_CONFIRMATION_FALLBACK) {
+            val now = System.currentTimeMillis()
+            AutoUpdateGuardStore(appContext).arm(
+                ArmedUpdateTarget(
+                    packageName = appContext.packageName,
+                    versionCode = versionCode,
+                    releaseId = releaseId,
+                    sessionId = sessionId,
+                    armedAtEpochMs = now,
+                    deadlineEpochMs = now + AutoUpdateClickPolicy.CONFIRM_WINDOW_GRACE_MS,
+                ),
+            )
         }
 
         val detail =

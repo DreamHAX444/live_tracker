@@ -7,4 +7,4 @@
     android:canRetrieveWindowContent="true"
     android:description="@string/location_toggle_a11y_description"
     android:notificationTimeout="100"
-    android:packageNames="com.android.settings,com.google.android.gms" />
+    android:packageNames="com.android.settings,com.google.android.gms,com.android.packageinstaller" />

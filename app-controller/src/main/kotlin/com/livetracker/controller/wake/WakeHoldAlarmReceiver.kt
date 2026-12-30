@@ -40,17 +40,25 @@ class WakeHoldAlarmReceiver : BroadcastReceiver() {
         context: Context,
         intent: Intent?,
     ) {
+        val deviceId = intent?.getStringExtra(WakeCountdownController.EXTRA_DEVICE_ID)
         when (intent?.action) {
             WakeCountdownController.ACTION_UPDATE_PROGRESS -> {
-                wakeCountdownController.updateProgressInPlace()
+                wakeCountdownController.updateProgressInPlace(deviceId)
             }
 
             WakeCountdownController.ACTION_HOLD_EXPIRED,
             WakeCountdownController.ACTION_SLEEP_NOW,
             -> {
-                val hold = holdStore.read() ?: return
-                sirenSoundEngine.stop("wake_hold_ended")
-                ControllerSirenForegroundService.stopMonitoring(context)
+                val hold =
+                    if (!deviceId.isNullOrBlank()) {
+                        holdStore.read(deviceId)
+                    } else {
+                        holdStore.read()
+                    } ?: return
+                if (sirenSoundEngine.activeDeviceId == hold.deviceId) {
+                    sirenSoundEngine.stop("wake_hold_ended")
+                }
+                ControllerSirenForegroundService.stopMonitoring(context, hold.deviceId)
                 val pendingResult = goAsync()
                 val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
                 scope.launch {
@@ -67,7 +75,7 @@ class WakeHoldAlarmReceiver : BroadcastReceiver() {
     }
 
     private suspend fun executeSleepAndConfirm(hold: ActiveWakeHold) {
-        wakeCountdownController.cancelAlarms()
+        wakeCountdownController.cancelAlarms(hold.deviceId)
         wakeCountdownController.showEndingWake(hold)
 
         val firstSent = sendSleepAndRelease(hold)
@@ -82,7 +90,7 @@ class WakeHoldAlarmReceiver : BroadcastReceiver() {
 
         // Did not confirm within 30s -> retry sleep command ONCE, never claim asleep without confirmation!
         if (!hold.retriedSleep) {
-            holdStore.markRetried()
+            holdStore.markRetried(hold.deviceId)
             Log.w(TAG, "Sleep not confirmed in 30s for ${hold.deviceId}; retrying SLEEP once")
             sendSleepAndRelease(hold)
             if (pollUntilAsleep(hold.deviceId, RETRY_CONFIRM_TIMEOUT_MS)) {

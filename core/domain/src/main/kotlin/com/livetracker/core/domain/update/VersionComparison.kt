@@ -28,13 +28,38 @@ enum class ResolvedUpdateState {
 object VersionComparison {
     const val TRACKER_REPORT_STALE_MS: Long = 60L * 60_000L
 
+    private val TEST_OR_PROBE_MARKERS =
+        listOf(
+            "probe",
+            "manual-target",
+            "manual_target",
+            "-test",
+            "_test",
+            "dry-run",
+            "dryrun",
+        )
+
+    fun isTestOrProbeRelease(release: AppRelease): Boolean {
+        val lower = release.versionName.lowercase()
+        return TEST_OR_PROBE_MARKERS.any { marker -> marker in lower }
+    }
+
     fun latestReleaseFor(
         releases: List<AppRelease>,
         appId: AppId,
+        includeTestBuilds: Boolean = false,
     ): AppRelease? =
         releases
-            .filter { it.appId == appId }
+            .filter { it.appId == appId && (includeTestBuilds || !isTestOrProbeRelease(it)) }
             .maxByOrNull { it.versionCode }
+
+    fun testBuildsFor(
+        releases: List<AppRelease>,
+        appId: AppId,
+    ): List<AppRelease> =
+        releases
+            .filter { it.appId == appId && isTestOrProbeRelease(it) }
+            .sortedByDescending { it.versionCode }
 
     fun resolve(
         installedVersionCode: Int?,

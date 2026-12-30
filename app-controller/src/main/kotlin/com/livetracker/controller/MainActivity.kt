@@ -1,5 +1,7 @@
 package com.livetracker.controller
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
@@ -7,11 +9,15 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -26,6 +32,8 @@ import com.livetracker.controller.di.ControllerRegistrationServices
 import com.livetracker.controller.wake.WakeCountdownController
 import com.livetracker.core.common.AppResult
 import com.livetracker.core.common.toUserMessage
+import com.livetracker.core.designsystem.theme.AppThemeMode
+import com.livetracker.core.designsystem.theme.ProvideSettingsTheme
 import com.livetracker.core.designsystem.theme.TraceTheme
 import com.livetracker.core.domain.media.MediaViewerMode
 import com.livetracker.core.domain.model.UserRole
@@ -33,25 +41,28 @@ import com.livetracker.core.domain.policy.SirenPlayRequest
 import com.livetracker.core.domain.policy.SirenSoundEngine
 import com.livetracker.core.domain.policy.SirenVolumePolicy
 import com.livetracker.core.navigation.MediaRouteMode
-import com.livetracker.feature.auth.AuthGateHost
+import com.livetracker.feature.auth.AuthGateHostV2
 import com.livetracker.feature.auth.AuthViewModel
 import com.livetracker.feature.auth.BiometricUnlockHelper
 import com.livetracker.feature.auth.GoogleCredentialSignIn
-import com.livetracker.feature.diagnostics.DiagnosticsScreen
+import com.livetracker.feature.diagnostics.DiagnosticsScreenV2
 import com.livetracker.feature.diagnostics.DiagnosticsViewModel
 import com.livetracker.feature.files.FilesScreen
 import com.livetracker.feature.files.FilesViewModel
 import com.livetracker.feature.files.LocalMediaStoreBrowser
 import com.livetracker.feature.map.ControllerIdProvider
+import com.livetracker.feature.map.ControllerSettingsStore
 import com.livetracker.feature.map.MapShellHost
 import com.livetracker.feature.map.MapViewModel
-import com.livetracker.feature.media.MediaScreen
+import com.livetracker.feature.media.MediaScreenV2
 import com.livetracker.feature.media.MediaViewModel
-import com.livetracker.feature.updates.UpdatesScreen
+import com.livetracker.feature.updates.UpdatesScreenV2
 import com.livetracker.feature.updates.UpdatesViewModel
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import kotlin.coroutines.resume
 
@@ -69,20 +80,42 @@ class MainActivity : FragmentActivity() {
 
     @Inject lateinit var sirenSoundEngine: SirenSoundEngine
 
+    @Inject lateinit var settingsStore: ControllerSettingsStore
+
     private val googleSignIn = GoogleCredentialSignIn()
+
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            Log.i("MainActivity", "POST_NOTIFICATIONS permission granted=$granted")
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         hideSystemBars()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
         // Apply FLAG_SECURE before first frame so cold start into lock/setup never leaks to Recents.
         window.setFlags(
             WindowManager.LayoutParams.FLAG_SECURE,
             WindowManager.LayoutParams.FLAG_SECURE,
         )
+        // Load persisted theme preference BEFORE the sign-in composable renders (zero theme flash).
+        val initialThemeMode =
+            runBlocking {
+                withTimeoutOrNull(500L) {
+                    runCatching { settingsStore.read().themeMode }.getOrNull()
+                }
+            } ?: AppThemeMode.DARK
+        applySystemBarAppearance(initialThemeMode)
         setContent {
             val viewModel: AuthViewModel = hiltViewModel()
             val authState by viewModel.state.collectAsState()
+            var activeThemeMode by remember { mutableStateOf(initialThemeMode) }
 
             LaunchedEffect(authState.requiresFlagSecure) {
                 if (authState.requiresFlagSecure) {
@@ -95,44 +128,53 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            TraceTheme {
-                val canUseBiometric = remember { BiometricUnlockHelper.canAuthenticate(this@MainActivity) }
-                AuthGateHost(
-                    state = authState,
-                    canUseBiometric = canUseBiometric,
-                    onGoogleSignInClick = { launchGoogleSignIn(viewModel) },
-                    onPinSetupSubmit = viewModel::onPinSetupSubmitted,
-                    onPinVerifySubmit = viewModel::onPinVerifySubmitted,
-                    onBiometricClick = {
-                        BiometricUnlockHelper.showPrompt(
-                            activity = this@MainActivity,
-                            onAuthenticated = viewModel::onBiometricAuthenticated,
-                            onError = viewModel::onBiometricError,
-                        )
-                    },
-                    onRetryPostPin = viewModel::retryPostPinLoad,
-                    unlockedContent = { unlocked ->
-                        val controllerId = remember { controllerIdProvider.getOrCreateId() }
-                        LaunchedEffect(unlocked.profile.id, controllerId) {
-                            registerControllerInstallationAndFcm(unlocked.profile.id, controllerId)
-                        }
-                        UnlockedMapRoute(
-                            profile = unlocked.profile,
-                            controllerId = controllerId,
-                            wakeCountdownController = wakeCountdownController,
-                            sirenSoundEngine = sirenSoundEngine,
-                            onThemeChanged = { mode ->
-                                val isLight = mode == com.livetracker.feature.map.AppThemeMode.LIGHT
-                                WindowCompat.getInsetsController(window, window.decorView).apply {
-                                    isAppearanceLightStatusBars = isLight
-                                    isAppearanceLightNavigationBars = isLight
-                                }
-                            },
-                            onLogout = { viewModel.signOut() },
-                        )
-                    },
-                )
+            ProvideSettingsTheme(themeMode = activeThemeMode) {
+                TraceTheme(darkTheme = activeThemeMode != AppThemeMode.LIGHT) {
+                    val canUseBiometric = remember { BiometricUnlockHelper.canAuthenticate(this@MainActivity) }
+                    AuthGateHostV2(
+                        state = authState,
+                        canUseBiometric = canUseBiometric,
+                        onGoogleSignInClick = { launchGoogleSignIn(viewModel) },
+                        onPinSetupSubmit = viewModel::onPinSetupSubmitted,
+                        onPinVerifySubmit = viewModel::onPinVerifySubmitted,
+                        onBiometricClick = {
+                            BiometricUnlockHelper.showPrompt(
+                                activity = this@MainActivity,
+                                onAuthenticated = viewModel::onBiometricAuthenticated,
+                                onError = viewModel::onBiometricError,
+                            )
+                        },
+                        onRetryPostPin = viewModel::retryPostPinLoad,
+                        onCancelPostPin = viewModel::cancelPostPinLoad,
+                        onSignOutClick = { viewModel.signOut() },
+                        unlockedContent = { unlocked ->
+                            val controllerId = remember { controllerIdProvider.getOrCreateId() }
+                            LaunchedEffect(unlocked.profile.id, controllerId) {
+                                registerControllerInstallationAndFcm(unlocked.profile.id, controllerId)
+                            }
+                            UnlockedMapRoute(
+                                profile = unlocked.profile,
+                                controllerId = controllerId,
+                                wakeCountdownController = wakeCountdownController,
+                                sirenSoundEngine = sirenSoundEngine,
+                                onThemeChanged = { mode ->
+                                    activeThemeMode = mode
+                                    applySystemBarAppearance(mode)
+                                },
+                                onLogout = { viewModel.signOut() },
+                            )
+                        },
+                    )
+                }
             }
+        }
+    }
+
+    private fun applySystemBarAppearance(mode: AppThemeMode) {
+        val isLight = mode == AppThemeMode.LIGHT
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = isLight
+            isAppearanceLightNavigationBars = isLight
         }
     }
 
@@ -219,7 +261,7 @@ private fun UnlockedMapRoute(
     controllerId: String,
     wakeCountdownController: WakeCountdownController,
     sirenSoundEngine: SirenSoundEngine,
-    onThemeChanged: (com.livetracker.feature.map.AppThemeMode) -> Unit,
+    onThemeChanged: (AppThemeMode) -> Unit,
     onLogout: () -> Unit,
 ) {
     val mapViewModel: MapViewModel = hiltViewModel()
@@ -233,12 +275,18 @@ private fun UnlockedMapRoute(
                         mapViewModel.onHostStart()
                     }
                     Lifecycle.Event.ON_STOP -> {
-                        val uiState = mapViewModel.state.value
-                        val selected = uiState.selectedDevice
-                        if (selected?.isEffectivelyAwake == true) {
+                        val awakeTargets =
+                            mapViewModel.state.value.devices
+                                .filter { it.isEffectivelyAwake }
+                                .map {
+                                    WakeCountdownController.WakeTarget(
+                                        deviceId = it.device.id,
+                                        deviceName = it.device.label,
+                                    )
+                                }
+                        if (awakeTargets.isNotEmpty()) {
                             wakeCountdownController.onAppBackgrounded(
-                                deviceId = selected.device.id,
-                                deviceName = selected.device.label,
+                                devices = awakeTargets,
                                 controllerId = controllerId,
                             )
                         }
@@ -262,6 +310,12 @@ private fun UnlockedMapRoute(
         mediaRouteContent = { deviceId, routeMode, onBack ->
             val mediaViewModel: MediaViewModel = hiltViewModel()
             val mediaState by mediaViewModel.state.collectAsState()
+            val deviceLabel =
+                mapViewModel.state.value.devices
+                    .firstOrNull { it.device.id == deviceId }
+                    ?.device
+                    ?.label
+                    .orEmpty()
             val viewerMode =
                 when (routeMode) {
                     MediaRouteMode.CAMERA -> MediaViewerMode.AUDIO_AND_VIDEO
@@ -273,24 +327,37 @@ private fun UnlockedMapRoute(
                     controllerId = controllerId,
                     mode = viewerMode,
                     isOwner = profile.role == UserRole.OWNER,
+                    deviceLabel = deviceLabel,
                 )
             }
             DisposableEffect(mediaViewModel) {
                 onDispose { mediaViewModel.closeAndTeardown() }
             }
             BackHandler {
-                mediaViewModel.closeAndTeardown()
                 onBack()
             }
-            MediaScreen(
+            MediaScreenV2(
                 state = mediaState,
                 onSwitchMode = mediaViewModel::switchMode,
+                onSelectCamera = mediaViewModel::selectCamera,
+                onSelectResolution = mediaViewModel::selectResolution,
+                onSelectFps = mediaViewModel::selectFps,
+                onSetBitrateMode = mediaViewModel::setBitrateMode,
+                onSelectBitrateBps = mediaViewModel::selectBitrateBps,
+                onToggleFlash = mediaViewModel::toggleFlash,
+                onToggleLocalMonitorMute = mediaViewModel::toggleLocalMonitorMute,
+                onToggleCameraList = mediaViewModel::toggleCameraList,
+                onRefreshCapabilities = mediaViewModel::refreshCapabilities,
                 onSelectCadence = mediaViewModel::setSnapshotCadence,
                 onRetryIce = mediaViewModel::requestIceRestart,
-                onBack = {
-                    mediaViewModel.closeAndTeardown()
-                    onBack()
-                },
+                onConnect = mediaViewModel::connectSession,
+                onDisconnect = mediaViewModel::disconnectSession,
+                onRetryDisconnect = mediaViewModel::retryDisconnect,
+                onForceStop = mediaViewModel::forceStopSession,
+                eglBaseHolder = mediaViewModel.eglBaseHolder,
+                onAttachVideoRenderer = mediaViewModel::attachVideoRenderer,
+                onDetachVideoRenderer = mediaViewModel::detachVideoRenderer,
+                onBack = onBack,
             )
         },
         filesRouteContent = { deviceId, onBack ->
@@ -327,17 +394,19 @@ private fun UnlockedMapRoute(
                 onBack = onBack,
             )
         },
-        diagnosticsRouteContent = { onOpenMedia, onDeviceDeleted, onBack ->
+        diagnosticsRouteContent = { isOwnerConfirmed, onOpenMedia, onDeviceDeleted, onBack ->
             val diagViewModel: DiagnosticsViewModel = hiltViewModel()
             val diagState by diagViewModel.state.collectAsState()
-            LaunchedEffect(profile.id, profile.role) {
-                diagViewModel.bindRoleAndLoad(isOwner = profile.role == UserRole.OWNER)
+            LaunchedEffect(profile.id, profile.role, isOwnerConfirmed) {
+                diagViewModel.bindRoleAndLoad(isOwner = isOwnerConfirmed)
             }
-            DiagnosticsScreen(
+            DiagnosticsScreenV2(
                 state = diagState,
-                onSelectDevice = diagViewModel::selectDevice,
+                onOpenDeviceDetail = diagViewModel::openDeviceDetail,
+                onCloseDeviceDetail = diagViewModel::closeDeviceDetail,
                 onRefresh = diagViewModel::loadAll,
                 onRunProbe = diagViewModel::runProbe,
+                onRunPing = diagViewModel::runPing,
                 onRevokeInstallation = diagViewModel::revokeInstallation,
                 onOwnerJoinVideo = { deviceId ->
                     diagViewModel.ownerJoinVideo(deviceId = deviceId, ownerUserId = profile.id) {
@@ -376,7 +445,7 @@ private fun UnlockedMapRoute(
                     isControllerDebugBuild = BuildConfig.DEBUG,
                 )
             }
-            UpdatesScreen(
+            UpdatesScreenV2(
                 state = updatesState,
                 onRefresh = updatesViewModel::load,
                 onInstallControllerRelease = updatesViewModel::installControllerRelease,

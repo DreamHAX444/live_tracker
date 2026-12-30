@@ -60,6 +60,17 @@ sealed interface ProbeResult {
     val detail: String
     val checkedAtIso: String?
 
+    data class Waiting(
+        override val type: ProbeType,
+        val commandId: String,
+        val dispatchedAtMillis: Long,
+        val elapsedSeconds: Int = 0,
+        val timeoutSeconds: Int = 60,
+        override val headline: String = "Waiting for tracker result…",
+        override val detail: String = "Command ${commandId.take(8)} queued. Waiting for reply.",
+        override val checkedAtIso: String? = null,
+    ) : ProbeResult
+
     data class Success(
         override val type: ProbeType,
         override val headline: String,
@@ -249,6 +260,10 @@ data class ParsedForensicsSummary(
     val rawSnippet: String?,
     val fgsRunning: Boolean? = null,
     val lastCrash: ParsedLastCrash? = null,
+    val accessibilityEnabled: Boolean? = null,
+    val installCheckIn: Boolean? = null,
+    val allPermissionsGranted: Boolean? = null,
+    val checkInEvent: String? = null,
 ) {
     val missingPermissions: List<String>
         get() =
@@ -258,18 +273,32 @@ data class ParsedForensicsSummary(
 
     val allReportedPermissionsGranted: Boolean
         get() =
-            permissions.size == TrackerPermissionPosture.REQUIRED_KEYS.size &&
-                permissions.values.all { it }
+            allPermissionsGranted == true ||
+                (
+                    permissions.size == TrackerPermissionPosture.REQUIRED_KEYS.size &&
+                        permissions.values.all { it } &&
+                        accessibilityEnabled != false
+                )
 }
 
 object ForensicsSummaryParser {
     private val booleanPatternCache: Map<String, Regex> =
-        (TrackerPermissionPosture.REQUIRED_KEYS + listOf("wasForceStopped", "was_force_stopped", "fgs_running"))
-            .associateWith { key -> Regex(""""$key"\s*:\s*(true|false)""", RegexOption.IGNORE_CASE) }
+        (
+            TrackerPermissionPosture.REQUIRED_KEYS +
+                listOf(
+                    "wasForceStopped",
+                    "was_force_stopped",
+                    "fgs_running",
+                    "accessibility_enabled",
+                    "install_checkin",
+                    "all_permissions_granted",
+                )
+        ).associateWith { key -> Regex(""""$key"\s*:\s*(true|false)""", RegexOption.IGNORE_CASE) }
 
     private val anonSwapRegex =
         Regex(""""(?:memoryLimiterAnonSwap|MemoryLimiter:AnonSwap|anon_swap)"\s*:\s*"?([^",}\n]+)"?""")
     private val oemFamilyRegex = Regex(""""family"\s*:\s*"([^"]+)"""")
+    private val checkInEventRegex = Regex(""""checkin_event"\s*:\s*"([^"]+)"""")
     private val lastCrashRegex =
         Regex(""""last_crash"\s*:\s*\{\s*"at"\s*:\s*(\d+)\s*,\s*"message"\s*:\s*"((?:\\.|[^"\\])*)"\s*\}""")
 
@@ -311,6 +340,30 @@ object ForensicsSummaryParser {
                 ?.groupValues
                 ?.get(1)
                 ?.toBooleanStrictOrNull()
+        val accessibilityEnabled =
+            booleanPatternCache["accessibility_enabled"]
+                ?.find(forensicsJson)
+                ?.groupValues
+                ?.get(1)
+                ?.toBooleanStrictOrNull()
+        val installCheckIn =
+            booleanPatternCache["install_checkin"]
+                ?.find(forensicsJson)
+                ?.groupValues
+                ?.get(1)
+                ?.toBooleanStrictOrNull()
+        val allPermissionsGranted =
+            booleanPatternCache["all_permissions_granted"]
+                ?.find(forensicsJson)
+                ?.groupValues
+                ?.get(1)
+                ?.toBooleanStrictOrNull()
+        val checkInEvent =
+            checkInEventRegex
+                .find(forensicsJson)
+                ?.groupValues
+                ?.get(1)
+                ?.trim()
         val lastCrash =
             lastCrashRegex.find(forensicsJson)?.let { match ->
                 val atMs = match.groupValues[1].toLongOrNull() ?: return@let null
@@ -339,6 +392,10 @@ object ForensicsSummaryParser {
             rawSnippet = forensicsJson.take(MAX_RAW_SNIPPET),
             fgsRunning = fgsRunning,
             lastCrash = lastCrash,
+            accessibilityEnabled = accessibilityEnabled,
+            installCheckIn = installCheckIn,
+            allPermissionsGranted = allPermissionsGranted,
+            checkInEvent = checkInEvent,
         )
     }
 

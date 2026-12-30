@@ -14,6 +14,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
+import com.livetracker.core.designsystem.theme.LocalSettingsColors
+import com.livetracker.core.designsystem.theme.SettingsTokens
 import com.livetracker.core.designsystem.theme.TraceTokens
 import com.livetracker.core.domain.model.ControllerNetworkState
 import com.livetracker.core.domain.model.DeviceHealthState
@@ -106,6 +108,7 @@ fun LoadingEscalationBanner(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = LocalSettingsColors.current
     val accentColor =
         when (state.tier) {
             LoadingEscalationTier.SYNCING -> TraceTokens.Syncing
@@ -120,12 +123,12 @@ fun LoadingEscalationBanner(
             modifier
                 .fillMaxWidth()
                 .background(
-                    color = accentColor.copy(alpha = 0.16f),
-                    shape = RoundedCornerShape(TraceTokens.RadiusMd),
-                ).padding(horizontal = TraceTokens.SpaceMd, vertical = TraceTokens.SpaceSm)
+                    color = accentColor.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(SettingsTokens.RadiusMd),
+                ).padding(horizontal = SettingsTokens.SpaceMd, vertical = SettingsTokens.SpaceSm)
                 .semantics(mergeDescendants = true) {},
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(TraceTokens.SpaceSm),
+        horizontalArrangement = Arrangement.spacedBy(SettingsTokens.SpaceSm),
     ) {
         DeviceStateDot(
             healthState =
@@ -135,19 +138,20 @@ fun LoadingEscalationBanner(
                     DeviceHealthState.DEGRADED
                 },
             isSyncing = state.tier == LoadingEscalationTier.SYNCING,
+            isDarkSurface = colors.isDark,
         )
         Text(
             text = state.message,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurface,
+            style = SettingsTokens.BodySmall,
+            color = colors.textPrimary,
             modifier = Modifier.weight(1f),
         )
         if (state.showRetry) {
             TextButton(
                 onClick = onRetry,
-                modifier = Modifier.heightIn(min = TraceTokens.MinTouchTarget),
+                modifier = Modifier.heightIn(min = SettingsTokens.MinTouchTarget),
             ) {
-                Text(text = "Retry")
+                Text(text = "Retry", color = colors.accent, style = SettingsTokens.TitleSmall)
             }
         }
     }

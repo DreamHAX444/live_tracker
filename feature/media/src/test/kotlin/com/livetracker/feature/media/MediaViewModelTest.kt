@@ -77,6 +77,11 @@ class MediaViewModelTest {
             advanceUntilIdle()
 
             assertArrayEquals(cachedFrame, vm.state.value.cachedPreviewBytes)
+            assertEquals(com.livetracker.core.domain.media.CameraSessionState.NEVER_STARTED, vm.state.value.sessionState)
+
+            vm.connectSession()
+            advanceUntilIdle()
+
             assertEquals(MediaConnectionState.SNAPSHOT_FALLBACK, vm.state.value.connectionState)
 
             vm.setSnapshotCadence(SnapshotCadence.BATTERY_SAVER_10S)
@@ -112,6 +117,8 @@ class MediaViewModelTest {
                 activeViewers = saturated,
             )
             advanceUntilIdle()
+            userVm.connectSession()
+            advanceUntilIdle()
             assertEquals(MediaConnectionState.CAP_REFUSED, userVm.state.value.connectionState)
 
             val ownerVm =
@@ -129,6 +136,8 @@ class MediaViewModelTest {
                 isOwner = true,
                 activeViewers = saturated,
             )
+            advanceUntilIdle()
+            ownerVm.connectSession()
             advanceUntilIdle()
             assertEquals("u2", ownerVm.state.value.preemptedViewerId)
             assertEquals(MediaConnectionState.SNAPSHOT_FALLBACK, ownerVm.state.value.connectionState)
@@ -224,10 +233,14 @@ class MediaViewModelTest {
                 isOwner = true,
             )
             advanceUntilIdle()
+            assertTrue(issuedCommands.isEmpty())
+            ownerVm.connectSession()
+            advanceUntilIdle()
             assertEquals("u1", ownerVm.state.value.preemptedViewerId)
-            assertEquals(1, issuedCommands.size)
-            assertEquals(CommandType.MEDIA_STOP, issuedCommands.single().first)
-            assertTrue(issuedCommands.single().second.contains("owner_preempt"))
+            assertEquals(2, issuedCommands.size)
+            assertEquals(CommandType.MEDIA_STOP, issuedCommands[0].first)
+            assertTrue(issuedCommands[0].second.contains("owner_preempt"))
+            assertEquals(CommandType.MEDIA_START, issuedCommands[1].first)
         }
 
     @Test
@@ -357,6 +370,8 @@ class MediaViewModelTest {
                 isOwner = false,
             )
             advanceUntilIdle()
+            vm.connectSession()
+            advanceUntilIdle()
             assertEquals(MediaConnectionState.CAP_REFUSED, vm.state.value.connectionState)
             assertEquals(1, releaseCalls)
             assertEquals(0, connectCalls)
@@ -438,8 +453,244 @@ class MediaViewModelTest {
                 isOwner = true,
             )
             advanceUntilIdle()
+            ownerVm.connectSession()
+            advanceUntilIdle()
             assertEquals(MediaConnectionState.CAP_REFUSED, ownerVm.state.value.connectionState)
             assertTrue(issuedCommands.isEmpty())
+        }
+
+    @Test
+    fun `switching mode while live sends set_mode without dropping PeerConnection`() =
+        runTest {
+            val sentConfigs = mutableListOf<Pair<MediaViewerMode?, Long>>()
+            var callback: ((MediaBackendEvent) -> Unit)? = null
+            val backend =
+                object : ControllerMediaBackend {
+                    override val isLiveWebRtcAvailable: Boolean = true
+                    var disconnectCount: Int = 0
+                    var lastMode: MediaViewerMode? = null
+
+                    override suspend fun connect(
+                        deviceId: String,
+                        mode: MediaViewerMode,
+                        onEvent: (MediaBackendEvent) -> Unit,
+                    ): AppResult<Unit> {
+                        callback = onEvent
+                        lastMode = mode
+                        onEvent(MediaBackendEvent.Connected)
+                        return AppResult.Success(Unit)
+                    }
+
+                    override suspend fun setMode(mode: MediaViewerMode): AppResult<Unit> = AppResult.Success(Unit)
+
+                    override suspend fun applyStreamConfig(
+                        cameraId: String?,
+                        width: Int,
+                        height: Int,
+                        fps: Int,
+                        bitrateMode: com.livetracker.core.domain.media.BitrateMode,
+                        bitrateBps: Int,
+                        audioEnabled: Boolean,
+                        audioTier: com.livetracker.core.domain.media.AudioQualityTier,
+                        flash: Boolean,
+                        mode: MediaViewerMode?,
+                        snapshotCadenceMs: Long?,
+                        configSeq: Long,
+                    ): AppResult<Unit> {
+                        sentConfigs.add(mode to configSeq)
+                        lastMode = mode
+                        return AppResult.Success(Unit)
+                    }
+
+                    override suspend fun triggerIceRestart(): AppResult<Unit> = AppResult.Success(Unit)
+
+                    override suspend fun disconnect() {
+                        disconnectCount += 1
+                    }
+                }
+            val vm =
+                MediaViewModel(
+                    backend = backend,
+                    cameraCacheRepository = FakeCameraCacheRepo(null),
+                    mediaSessionRepository = null,
+                    leaseRepository = null,
+                    clock = FixedClock(6_000L),
+                )
+            vm.start(
+                deviceId = "dev-1",
+                controllerId = "ctrl-1",
+                mode = MediaViewerMode.VIDEO_ONLY,
+                isOwner = true,
+            )
+            testScheduler.runCurrent()
+            assertEquals(0, backend.disconnectCount)
+            vm.connectSession()
+            testScheduler.runCurrent()
+            assertEquals(MediaViewerMode.VIDEO_ONLY, backend.lastMode)
+            assertEquals(0, backend.disconnectCount)
+
+            vm.switchMode(MediaViewerMode.AUDIO_ONLY)
+            // D4: UI must NOT move before stream_config_ack
+            assertEquals(MediaViewerMode.VIDEO_ONLY, vm.state.value.mode)
+            testScheduler.advanceTimeBy(com.livetracker.core.domain.media.MediaHardCaps.CONFIG_DEBOUNCE_MS + 10L)
+            testScheduler.runCurrent()
+            assertEquals(listOf(MediaViewerMode.AUDIO_ONLY to 1L), sentConfigs)
+            assertEquals(MediaViewerMode.VIDEO_ONLY, vm.state.value.mode)
+            assertEquals(1L, vm.state.value.inFlightGeneration)
+            assertEquals(0, backend.disconnectCount)
+
+            callback?.invoke(
+                MediaBackendEvent.StreamConfigApplied(
+                    com.livetracker.core.domain.media.AppliedStreamConfig(
+                        mode = MediaViewerMode.AUDIO_ONLY,
+                        configSeq = 1L,
+                    ),
+                ),
+            )
+            testScheduler.runCurrent()
+            assertEquals(MediaViewerMode.AUDIO_ONLY, vm.state.value.mode)
+            assertEquals(0, backend.disconnectCount)
+        }
+
+    @Test
+    fun `hardware fps options drive selectFps and selectCamera calls applyStreamConfig`() =
+        runTest {
+            val applied = mutableListOf<Pair<Triple<String?, Int, Int>, Long>>()
+            var callback: ((MediaBackendEvent) -> Unit)? = null
+            val backend =
+                object : ControllerMediaBackend {
+                    override val isLiveWebRtcAvailable: Boolean = true
+
+                    override suspend fun connect(
+                        deviceId: String,
+                        mode: MediaViewerMode,
+                        onEvent: (MediaBackendEvent) -> Unit,
+                    ): AppResult<Unit> {
+                        callback = onEvent
+                        onEvent(MediaBackendEvent.Connected)
+                        return AppResult.Success(Unit)
+                    }
+
+                    override suspend fun setMode(mode: MediaViewerMode): AppResult<Unit> = AppResult.Success(Unit)
+
+                    override suspend fun applyStreamConfig(
+                        cameraId: String?,
+                        width: Int,
+                        height: Int,
+                        fps: Int,
+                        bitrateMode: com.livetracker.core.domain.media.BitrateMode,
+                        bitrateBps: Int,
+                        audioEnabled: Boolean,
+                        audioTier: com.livetracker.core.domain.media.AudioQualityTier,
+                        flash: Boolean,
+                        mode: MediaViewerMode?,
+                        snapshotCadenceMs: Long?,
+                        configSeq: Long,
+                    ): AppResult<Unit> {
+                        applied.add(Triple(cameraId, width, fps) to configSeq)
+                        return AppResult.Success(Unit)
+                    }
+
+                    override suspend fun triggerIceRestart(): AppResult<Unit> = AppResult.Success(Unit)
+
+                    override suspend fun disconnect() = Unit
+                }
+            val vm =
+                MediaViewModel(
+                    backend = backend,
+                    cameraCacheRepository = FakeCameraCacheRepo(null),
+                    mediaSessionRepository = null,
+                    leaseRepository = null,
+                    clock = FixedClock(7_000L),
+                )
+            vm.start(
+                deviceId = "dev-hw",
+                controllerId = "ctrl-1",
+                mode = MediaViewerMode.VIDEO_ONLY,
+                isOwner = true,
+            )
+            testScheduler.runCurrent()
+            val payload =
+                """
+                {
+                  "contract_version": 1,
+                  "device_id": "dev-hw",
+                  "tracker_version_code": 2,
+                  "capabilities_hash": "h1",
+                  "permission_hash": "p1",
+                  "camera_supported": true,
+                  "mic_supported": true,
+                  "wiu_bg_capable": true,
+                  "permissions": { "camera_granted": true, "mic_granted": true },
+                  "lenses": [
+                    {
+                      "camera_id": "0",
+                      "lens_facing": "BACK",
+                      "lens_role": "MAIN",
+                      "flash": true,
+                      "supports_480p15": true,
+                      "supported_resolutions": [{ "width": 1920, "height": 1440, "fps_ranges": [[15, 30], [30, 60]] }]
+                    },
+                    {
+                      "camera_id": "1",
+                      "lens_facing": "FRONT",
+                      "lens_role": "FRONT",
+                      "flash": false,
+                      "supports_480p15": true,
+                      "supported_resolutions": [{ "width": 1280, "height": 960, "fps_ranges": [[15, 30]] }]
+                    }
+                  ]
+                }
+                """.trimIndent()
+            vm.handleIncomingCapabilities("dev-hw", payload)
+            assertEquals(listOf(30, 60), vm.state.value.supportedFpsOptionsForSelectedResolution)
+            // While idle (not live), persistPrefsAndApply only saves prefs — no stream_config sent.
+            vm.selectFps(30)
+            testScheduler.runCurrent()
+            assertEquals(30, vm.state.value.selectedFps)
+            assertTrue(applied.isEmpty())
+
+            // Connect to LIVE: changes now flow through the unified pipeline with ACK + configSeq.
+            vm.connectSession()
+            testScheduler.runCurrent()
+            vm.selectFps(60)
+            assertEquals(30, vm.state.value.selectedFps)
+            testScheduler.advanceTimeBy(com.livetracker.core.domain.media.MediaHardCaps.CONFIG_DEBOUNCE_MS + 10L)
+            testScheduler.runCurrent()
+            assertEquals(Triple("0", 1920, 60) to 1L, applied.last())
+            callback?.invoke(
+                MediaBackendEvent.StreamConfigApplied(
+                    com.livetracker.core.domain.media.AppliedStreamConfig(
+                        cameraId = "0",
+                        width = 1920,
+                        height = 1440,
+                        fps = 60,
+                        configSeq = 1L,
+                    ),
+                ),
+            )
+            testScheduler.runCurrent()
+            assertEquals(60, vm.state.value.selectedFps)
+
+            vm.selectCamera("1")
+            assertEquals("0", vm.state.value.selectedCameraId)
+            testScheduler.advanceTimeBy(com.livetracker.core.domain.media.MediaHardCaps.CONFIG_DEBOUNCE_MS + 10L)
+            testScheduler.runCurrent()
+            assertEquals(Triple("1", 1280, 30) to 2L, applied.last())
+            callback?.invoke(
+                MediaBackendEvent.StreamConfigApplied(
+                    com.livetracker.core.domain.media.AppliedStreamConfig(
+                        cameraId = "1",
+                        width = 1280,
+                        height = 960,
+                        fps = 30,
+                        configSeq = 2L,
+                    ),
+                ),
+            )
+            testScheduler.runCurrent()
+            assertEquals("1", vm.state.value.selectedCameraId)
+            assertEquals(30, vm.state.value.selectedFps)
         }
 
     private class FakeMediaBackend : ControllerMediaBackend {

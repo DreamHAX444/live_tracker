@@ -2,6 +2,10 @@
 
 package com.livetracker.feature.map
 
+import com.livetracker.core.designsystem.theme.AppThemeMode
+import com.livetracker.core.designsystem.theme.LocalSettingsColors
+import com.livetracker.core.designsystem.theme.ProvideSettingsTheme
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -92,6 +96,7 @@ fun MapShellHost(
     )? = null,
     diagnosticsRouteContent: (
         @Composable (
+            isOwnerConfirmed: Boolean,
             onOpenMedia: (String) -> Unit,
             onDeviceDeleted: (String) -> Unit,
             onBack: () -> Unit,
@@ -244,6 +249,7 @@ private fun MapRouteContent(
     )?,
     diagnosticsRouteContent: (
         @Composable (
+            isOwnerConfirmed: Boolean,
             onOpenMedia: (String) -> Unit,
             onDeviceDeleted: (String) -> Unit,
             onBack: () -> Unit,
@@ -296,7 +302,12 @@ private fun MapRouteContent(
                 onOpenUpdatesSummary = {
                     viewModel.navigateTo(ControllerRoute.Updates)
                 },
-                onOpenDiagnostics = { viewModel.navigateTo(ControllerRoute.Diagnostics) },
+                onOpenDiagnostics = {
+                    viewModel.navigateTo(
+                        ControllerRoute.Diagnostics,
+                        confirmedOwner = settingsUiState.isOwner,
+                    )
+                },
                 onOpenUsers = {
                     settingsViewModel.loadUsersIfOwner()
                     viewModel.navigateTo(ControllerRoute.Users)
@@ -381,20 +392,23 @@ private fun MapRouteContent(
                 FutureRouteHost(route = route, onBack = viewModel::navigateBack)
             }
 
-        ControllerRoute.Diagnostics ->
-            if (state.isOwner && diagnosticsRouteContent != null) {
+        ControllerRoute.Diagnostics -> {
+            val effectiveOwner = state.isOwner || settingsUiState.isOwner
+            if (effectiveOwner && diagnosticsRouteContent != null) {
                 diagnosticsRouteContent(
+                    effectiveOwner,
                     { deviceId ->
                         viewModel.navigateTo(ControllerRoute.Media(deviceId = deviceId, mode = MediaRouteMode.CAMERA))
                     },
                     viewModel::onDeviceDeleted,
                     viewModel::navigateBack,
                 )
-            } else if (!state.isOwner) {
+            } else if (!effectiveOwner) {
                 LaunchedEffect(route) { viewModel.navigateBack() }
             } else {
                 FutureRouteHost(route = route, onBack = viewModel::navigateBack)
             }
+        }
 
 
         else -> FutureRouteHost(route = route, onBack = viewModel::navigateBack)
@@ -500,6 +514,7 @@ private fun PersistentMapScreen(
             HomeTopArea(
                 selectedDeviceName = selected?.device?.label ?: "No devices",
                 selectedHealthState = selected?.healthState ?: DeviceHealthState.OFFLINE_UNKNOWN,
+                selectedIsLocationOff = selected?.isLocationOff == true,
                 isSelectorOpen = isSelectorOpen,
                 isSyncing = state.syncState is SyncState.Syncing,
                 syncArrivalKey = (state.syncState as? SyncState.Syncing)?.startedAtMs,
@@ -541,13 +556,19 @@ private fun PersistentMapScreen(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                // Always-rendered fixed-height Syncing strip below the Device Selector Row (zero layout shift).
-                SyncingStrip(
-                    syncState = state.syncState,
-                    item = selected,
-                    nowEpochMillis = state.nowEpochMillis,
-                    onRetry = onRetry,
-                )
+                // Only show Syncing strip while actively syncing or timed out — no duplicate "seen" chip under pill.
+                AnimatedVisibility(
+                    visible = state.syncState is SyncState.Syncing || state.syncState is SyncState.TimedOut,
+                    enter = fadeIn(HomeMotion.enterTween(HomeMotion.DUR_SHORT_4, reducedMotion)),
+                    exit = fadeOut(HomeMotion.exitTween(HomeMotion.DUR_SHORT_4, reducedMotion)),
+                ) {
+                    SyncingStrip(
+                        syncState = state.syncState,
+                        item = selected,
+                        nowEpochMillis = state.nowEpochMillis,
+                        onRetry = onRetry,
+                    )
+                }
                 AnimatedVisibility(
                     visible = state.escalationState != null,
                     enter = fadeIn(HomeMotion.enterTween(HomeMotion.DUR_SHORT_4, reducedMotion)),
@@ -585,13 +606,6 @@ private fun PersistentMapScreen(
                             onStop = { onDismissSirenAlert("user_stopped") },
                         )
                     }
-                }
-                AnimatedVisibility(
-                    visible = state.settings.locationOffAlertsEnabled && state.anyLocationOff,
-                    enter = fadeIn(HomeMotion.enterTween(HomeMotion.DUR_SHORT_4, reducedMotion)),
-                    exit = fadeOut(HomeMotion.exitTween(HomeMotion.DUR_SHORT_4, reducedMotion)),
-                ) {
-                    LocationOffBanner()
                 }
             }
         }
@@ -776,29 +790,6 @@ private fun SirenDryRunBanner(
             TextButton(onClick = onStop, modifier = Modifier.heightIn(min = TraceTokens.MinTouchTarget)) {
                 Text("Stop", color = colors.destructive, fontSize = 12.sp)
             }
-        }
-    }
-}
-
-@Suppress("FunctionNaming")
-@Composable
-private fun LocationOffBanner() {
-    Surface(
-        shape = CircleShape,
-        color = LocalSettingsColors.current.surfaceTranslucent,
-        border = BorderStroke(1.dp, LocalSettingsColors.current.statusWarning.copy(alpha = 0.45f)),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(text = "⊗", color = LocalSettingsColors.current.statusWarning, fontSize = 13.sp)
-            Text(
-                text = "Location is turned off on one or more trackers",
-                fontSize = 12.sp,
-                color = LocalSettingsColors.current.textPrimary,
-            )
         }
     }
 }

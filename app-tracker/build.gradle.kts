@@ -56,6 +56,8 @@ dependencies {
     implementation(libs.play.services.location)
     implementation(libs.work.runtime.ktx)
     implementation(libs.firebase.messaging)
+    implementation(libs.stream.webrtc.android)
+    implementation(libs.kotlinx.serialization.json)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

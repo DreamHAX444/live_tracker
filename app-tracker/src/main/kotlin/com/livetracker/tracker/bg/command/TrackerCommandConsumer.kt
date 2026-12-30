@@ -44,7 +44,25 @@ class TrackerCommandConsumer(
     private val outboxRepository: RoomLocationOutboxRepository,
     private val trackerUpdateManager: com.livetracker.tracker.bg.update.TrackerUpdateManager? = null,
     private val updatesRepository: com.livetracker.core.datasupabase.repository.SupabaseUpdatesRepository? = null,
+    private val onMediaStart: suspend (deviceId: String, payloadJson: String) -> Triple<CommandState, String?, String?> = { _, _ ->
+        Triple(
+            CommandState.FAILED,
+            com.livetracker.core.domain.media.CameraContractErrors.MEDIA_WIU_BG_NOT_CAPABLE,
+            "Background camera/mic FGS cannot start from :bg without one-time attended setup.",
+        )
+    },
     private val onMediaStop: suspend (deviceId: String) -> Unit = {},
+    private val onMediaStopWithPayload: suspend (deviceId: String, payloadJson: String) -> Boolean = { d, _ ->
+        onMediaStop(d)
+        true
+    },
+    private val onSnapshot: suspend (deviceId: String, payloadJson: String) -> Triple<CommandState, String?, String?> = { _, _ ->
+        Triple(
+            CommandState.FAILED,
+            com.livetracker.core.domain.media.CameraContractErrors.MEDIA_WIU_BG_NOT_CAPABLE,
+            "Background Camera2 snapshot refused (wiu_bg_capable=false).",
+        )
+    },
 ) {
     private val appContext: Context = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -174,28 +192,25 @@ class TrackerCommandConsumer(
                 }
             }
 
-            CommandType.MEDIA_START ->
-                Triple(
-                    CommandState.FAILED,
-                    "MEDIA_WIU_BG_NOT_CAPABLE",
-                    "Background camera/mic FGS cannot start from :bg on stock Android without pre-latched Activity.",
-                )
+            CommandType.MEDIA_START -> {
+                val result = onMediaStart(deviceId, cmd.payloadJson)
+                if (result.first == CommandState.COMPLETED) {
+                    val nextSeq = nextMonotonicStateSeq(deviceId)
+                    stateMachine.transition(TrackerPowerState.MEDIA_ACTIVE, nextSeq, "cmd_media_start_${cmd.stateSeq}")
+                }
+                result
+            }
 
             CommandType.MEDIA_STOP -> {
-                onMediaStop(deviceId)
-                if (stateMachine.snapshot.powerState == TrackerPowerState.MEDIA_ACTIVE) {
+                val allStopped = onMediaStopWithPayload(deviceId, cmd.payloadJson)
+                if (allStopped && stateMachine.snapshot.powerState == TrackerPowerState.MEDIA_ACTIVE) {
                     val nextSeq = nextMonotonicStateSeq(deviceId)
                     stateMachine.transition(TrackerPowerState.AWAKE_LIVE, nextSeq, "cmd_media_stop_${cmd.stateSeq}")
                 }
                 Triple(CommandState.COMPLETED, null, "Media teardown executed and stopped")
             }
 
-            CommandType.SNAPSHOT ->
-                Triple(
-                    CommandState.FAILED,
-                    "MEDIA_WIU_BG_NOT_CAPABLE",
-                    "Background Camera2 snapshot refused on stock Android (wiu_bg_capable=false).",
-                )
+            CommandType.SNAPSHOT -> onSnapshot(deviceId, cmd.payloadJson)
 
             CommandType.UPDATE -> handleRemoteUpdate(deviceId, cmd)
 

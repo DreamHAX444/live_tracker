@@ -232,6 +232,74 @@ class DiagnosticsViewModelTest {
             assertEquals("dev-2", vm.state.value.selectedDeviceId)
         }
 
+    @Test
+    fun `owner can open and close per-device detail and delete clears detailDeviceId`() =
+        runTest {
+            val vm =
+                DiagnosticsViewModel(
+                    deviceRepository = fakeDeviceRepo(),
+                    healthSnapshotRepository = null,
+                    commandRepository = null,
+                    mediaSessionRepository = null,
+                    inventoryRepository = null,
+                )
+
+            vm.bindRoleAndLoad(isOwner = true)
+            advanceUntilIdle()
+            assertEquals(null, vm.state.value.detailDeviceId)
+            assertEquals(null, vm.state.value.detailCard)
+
+            vm.openDeviceDetail("dev-1")
+            assertEquals("dev-1", vm.state.value.detailDeviceId)
+            assertEquals("Tracker One", vm.state.value.detailCard?.device?.label)
+
+            vm.closeDeviceDetail()
+            assertEquals(null, vm.state.value.detailDeviceId)
+            assertEquals(null, vm.state.value.detailCard)
+
+            vm.openDeviceDetail("dev-1")
+            vm.deleteDevice("dev-1")
+            advanceUntilIdle()
+            assertEquals(null, vm.state.value.detailDeviceId)
+            assertEquals(null, vm.state.value.detailCard)
+        }
+
+    @Test
+    fun `non-owner cannot open device detail`() =
+        runTest {
+            val vm =
+                DiagnosticsViewModel(
+                    deviceRepository = fakeDeviceRepo(),
+                    healthSnapshotRepository = null,
+                    commandRepository = null,
+                    mediaSessionRepository = null,
+                    inventoryRepository = null,
+                )
+
+            vm.bindRoleAndLoad(isOwner = false)
+            vm.openDeviceDetail("dev-1")
+            assertEquals(null, vm.state.value.detailDeviceId)
+            assertFalse(vm.state.value.isOwner)
+        }
+
+    @Test
+    fun `unknown device id does not open empty detail`() =
+        runTest {
+            val vm =
+                DiagnosticsViewModel(
+                    deviceRepository = fakeDeviceRepo(),
+                    healthSnapshotRepository = null,
+                    commandRepository = null,
+                    mediaSessionRepository = null,
+                    inventoryRepository = null,
+                )
+
+            vm.bindRoleAndLoad(isOwner = true)
+            advanceUntilIdle()
+            vm.openDeviceDetail("does-not-exist")
+            assertEquals(null, vm.state.value.detailDeviceId)
+        }
+
     private fun fakeDeviceRepo() =
         object : DeviceRepository {
             override suspend fun listDevices(): AppResult<List<Device>> =

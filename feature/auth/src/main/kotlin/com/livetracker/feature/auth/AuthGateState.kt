@@ -35,6 +35,9 @@ sealed interface AuthGateState {
     data class PostPinLoading(
         val stage: PostPinStage = PostPinStage.RESTORING_SESSION,
         val errorMessage: String? = null,
+        val elapsedMillis: Long = 0L,
+        val isTimedOut: Boolean = false,
+        val isOfflineError: Boolean = false,
     ) : AuthGateState
 
     data class Unlocked(

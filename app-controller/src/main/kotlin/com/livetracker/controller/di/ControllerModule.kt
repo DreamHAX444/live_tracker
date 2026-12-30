@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.pm.PackageManager
 import com.google.crypto.tink.Aead
 import com.livetracker.controller.BuildConfig
+import com.livetracker.controller.update.AutoUpdateArmingInstallerRunner
+import com.livetracker.controller.update.AutoUpdateGuardStore
 import com.livetracker.controller.siren.ControllerSirenSoundEngine
 import com.livetracker.core.common.Clock
 import com.livetracker.core.common.SystemClock
@@ -224,9 +226,15 @@ object ControllerModule {
 
     @Provides
     @Singleton
-    fun provideControllerMediaBackend(holder: EglBaseHolder): ControllerMediaBackend =
+    fun provideControllerMediaBackend(
+        @ApplicationContext context: Context,
+        holder: EglBaseHolder,
+        broadcastRepository: com.livetracker.core.domain.repository.RealtimeBroadcastRepository?,
+    ): ControllerMediaBackend =
         StunOnlyWebRtcMediaBackend(
             eglBaseHolder = holder,
+            appContext = context,
+            broadcastRepository = broadcastRepository,
         )
 
     @Provides
@@ -298,14 +306,26 @@ object ControllerModule {
     fun provideControllerUpdateManager(
         @ApplicationContext context: Context,
         releaseVerifier: ReleaseVerifier,
+        autoUpdateGuardStore: AutoUpdateGuardStore,
     ): ControllerUpdateManager =
         ControllerUpdateManager(
             cacheDir = context.cacheDir,
             releaseVerifier = releaseVerifier,
             apkCertReader = AndroidApkCertReader(context),
-            installerRunner = StockPackageInstallerRunner(context),
+            installerRunner =
+                AutoUpdateArmingInstallerRunner(
+                    context = context,
+                    delegate = StockPackageInstallerRunner(context),
+                    guardStore = autoUpdateGuardStore,
+                ),
             canSilentSelfUpdate = { apkFile -> canControllerSilentSelfUpdate(context, apkFile) },
         )
+
+    @Provides
+    @Singleton
+    fun provideAutoUpdateGuardStore(
+        @ApplicationContext context: Context,
+    ): AutoUpdateGuardStore = AutoUpdateGuardStore(context)
 
     @Provides
     @Singleton

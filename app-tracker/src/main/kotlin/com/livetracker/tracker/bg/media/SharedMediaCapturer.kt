@@ -140,9 +140,10 @@ data class ViewerMediaGrant(
  */
 class SharedMediaCapturer(
     private val backend: SharedMediaBackend,
-    private val videoWidthPx: Int = DEFAULT_VIDEO_WIDTH_480P,
-    private val videoHeightPx: Int = DEFAULT_VIDEO_HEIGHT_480P,
-    private val videoFps: Int = DEFAULT_VIDEO_FPS,
+    private var videoWidthPx: Int = DEFAULT_VIDEO_WIDTH_480P,
+    private var videoHeightPx: Int = DEFAULT_VIDEO_HEIGHT_480P,
+    private var videoFps: Int = DEFAULT_VIDEO_FPS,
+    private var maxBitrateBps: Int = MAX_VIDEO_BITRATE_BPS,
     private val onAvSyncAlert: (viewerId: String, stats: AvSyncStats, action: AvSyncAction) -> Unit = { _, _, _ -> },
 ) {
     private val mutex = Mutex()
@@ -150,9 +151,52 @@ class SharedMediaCapturer(
     private var videoCapturerRunning = false
     private var audioCapturerRunning = false
 
+    suspend fun updateVideoConfig(
+        widthPx: Int,
+        heightPx: Int,
+        fps: Int,
+        bitrateCapBps: Int,
+        maxFpsCap: Int = MAX_HARDWARE_FPS_SANITY,
+    ) {
+        mutex.withLock {
+            val changed =
+                widthPx != videoWidthPx ||
+                    heightPx != videoHeightPx ||
+                    fps != videoFps
+            videoWidthPx = widthPx.coerceAtLeast(160)
+            videoHeightPx = heightPx.coerceAtLeast(120)
+            videoFps = fps.coerceIn(1, maxFpsCap.coerceAtLeast(1))
+            maxBitrateBps = bitrateCapBps.coerceAtLeast(MIN_VIDEO_BITRATE_BPS)
+            if (changed && videoCapturerRunning) {
+                backend.stopVideoCapturer()
+                backend.startVideoCapturer(videoWidthPx, videoHeightPx, videoFps)
+                viewers.forEach { (viewerId, mode) ->
+                    if (mode.wantsVideo) {
+                        backend.setViewerVideoTrackAttached(viewerId, true)
+                    }
+                }
+            }
+        }
+    }
+
     suspend fun activeVideoCount(): Int = mutex.withLock { viewers.values.count { it.wantsVideo } }
 
     suspend fun activeAudioCount(): Int = mutex.withLock { viewers.values.count { it.wantsAudio } }
+
+    suspend fun viewerCount(): Int = mutex.withLock { viewers.size }
+
+    suspend fun isVideoRunning(): Boolean = mutex.withLock { videoCapturerRunning }
+
+    suspend fun isAudioRunning(): Boolean = mutex.withLock { audioCapturerRunning }
+
+    suspend fun removeViewerAndCount(viewerId: String): Int =
+        mutex.withLock {
+            if (viewers.remove(viewerId) != null) {
+                backend.detachViewer(viewerId)
+                syncCapturersLocked()
+            }
+            viewers.size
+        }
 
     suspend fun joinViewer(
         viewerId: String,
@@ -311,7 +355,7 @@ class SharedMediaCapturer(
     ): AvSyncSteeringDecision =
         when (action) {
             AvSyncAction.IN_BAND -> {
-                val params = nominalVideoParameters(videoFps)
+                val params = nominalVideoParameters(maxFramerate = videoFps, maxBitrateBps = maxBitrateBps)
                 backend.applyVideoSenderParameters(viewerId, params)
                 AvSyncSteeringDecision(viewerId = viewerId, action = action, appliedParameters = params)
             }
@@ -387,11 +431,18 @@ class SharedMediaCapturer(
         const val MAX_AUDIO_VIEWERS: Int = 4
         const val DEFAULT_VIDEO_WIDTH_480P: Int = 640
         const val DEFAULT_VIDEO_HEIGHT_480P: Int = 480
-        const val DEFAULT_VIDEO_FPS: Int = 24
-        const val DEGRADED_VIDEO_FPS: Int = 15
+        const val DEFAULT_VIDEO_FPS: Int = 15
+        const val MAX_VIDEO_FPS: Int = 24
+        const val MAX_HARDWARE_FPS_SANITY: Int = 240
+        const val DEGRADED_VIDEO_FPS: Int = 10
         const val DEGRADED_SCALE_DOWN_BY: Double = 1.5
-        const val MIN_VIDEO_BITRATE_BPS: Int = 800_000
-        const val MAX_VIDEO_BITRATE_BPS: Int = 1_200_000
+        const val MIN_VIDEO_BITRATE_BPS: Int = 150_000
+        const val DEFAULT_VIDEO_BITRATE_BPS: Int = 600_000
+        const val MAX_VIDEO_BITRATE_BPS: Int = 1_000_000
+        const val DEGRADED_VIDEO_BITRATE_BPS: Int = 300_000
+        const val OPUS_LOW_BITRATE_BPS: Int = 16_000
+        const val OPUS_MID_BITRATE_BPS: Int = 28_000
+        const val OPUS_HIGH_BITRATE_BPS: Int = 48_000
         const val STATS_POLL_INTERVAL_MS: Long = 1_500L
 
         // ITU-R BT.1359 lip-sync band: +45 ms audio-leading / -125 ms audio-lagging.
@@ -404,17 +455,26 @@ class SharedMediaCapturer(
         const val ERROR_WIU_BG_NOT_CAPABLE: String = "MEDIA_WIU_BG_NOT_CAPABLE"
         const val ERROR_VIEWER_NOT_FOUND: String = "MEDIA_VIEWER_NOT_FOUND"
 
-        fun nominalVideoParameters(maxFramerate: Int = DEFAULT_VIDEO_FPS): VideoSenderParameters =
+        fun nominalVideoParameters(
+            maxFramerate: Int = DEFAULT_VIDEO_FPS,
+            maxBitrateBps: Int = DEFAULT_VIDEO_BITRATE_BPS,
+            maxBitrateCapBps: Int = Int.MAX_VALUE,
+            maxFramerateCap: Int = MAX_VIDEO_FPS,
+        ): VideoSenderParameters =
             VideoSenderParameters(
-                maxBitrateBps = MAX_VIDEO_BITRATE_BPS,
-                maxFramerate = maxFramerate,
+                maxBitrateBps =
+                    maxBitrateBps.coerceIn(
+                        MIN_VIDEO_BITRATE_BPS,
+                        maxBitrateCapBps.coerceAtLeast(MIN_VIDEO_BITRATE_BPS),
+                    ),
+                maxFramerate = maxFramerate.coerceIn(1, maxFramerateCap.coerceAtLeast(1)),
                 scaleResolutionDownBy = 1.0,
                 degradationPreference = DegradationPreference.MAINTAIN_FRAMERATE,
             )
 
         fun degradedVideoParameters(): VideoSenderParameters =
             VideoSenderParameters(
-                maxBitrateBps = MIN_VIDEO_BITRATE_BPS,
+                maxBitrateBps = DEGRADED_VIDEO_BITRATE_BPS,
                 maxFramerate = DEGRADED_VIDEO_FPS,
                 scaleResolutionDownBy = DEGRADED_SCALE_DOWN_BY,
                 degradationPreference = DegradationPreference.MAINTAIN_FRAMERATE,

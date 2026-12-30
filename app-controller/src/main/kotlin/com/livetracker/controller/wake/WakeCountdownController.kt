@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.util.Log
 import com.livetracker.controller.MainActivity
@@ -38,53 +39,85 @@ class WakeCountdownController
             ensureChannels()
         }
 
+        data class WakeTarget(
+            val deviceId: String,
+            val deviceName: String,
+        )
+
+        fun onAppBackgrounded(
+            devices: List<WakeTarget>,
+            controllerId: String,
+            durationMs: Long = HOLD_DURATION_MS,
+        ) {
+            if (devices.isEmpty()) return
+            val now = System.currentTimeMillis()
+            val end = now + durationMs
+            devices.distinctBy { it.deviceId }.forEach { target ->
+                val hold =
+                    ActiveWakeHold(
+                        deviceId = target.deviceId,
+                        deviceName = target.deviceName,
+                        controllerId = controllerId,
+                        startEpochMs = now,
+                        endEpochMs = end,
+                    )
+                holdStore.save(hold)
+                postCountdownNotification(hold, progressPct = 100)
+                scheduleExactAlarm(end, expiryPendingIntent(target.deviceId))
+                scheduleProgressAlarm(target.deviceId, now, end)
+                ControllerSirenForegroundService.startMonitoring(context, target.deviceId, target.deviceName)
+                Log.i(TAG, "Started 15m background wake hold for ${target.deviceName} (${target.deviceId}), ends at $end")
+            }
+        }
+
         fun onAppBackgrounded(
             deviceId: String,
             deviceName: String,
             controllerId: String,
             durationMs: Long = HOLD_DURATION_MS,
         ) {
-            val now = System.currentTimeMillis()
-            val end = now + durationMs
-            val hold =
-                ActiveWakeHold(
-                    deviceId = deviceId,
-                    deviceName = deviceName,
-                    controllerId = controllerId,
-                    startEpochMs = now,
-                    endEpochMs = end,
-                )
-            holdStore.save(hold)
-            postCountdownNotification(hold, progressPct = 100)
-            scheduleExactAlarm(end, expiryPendingIntent())
-            scheduleProgressAlarm(now, end)
-            ControllerSirenForegroundService.startMonitoring(context, deviceId, deviceName)
-            Log.i(TAG, "Started 15m background wake hold for $deviceName ($deviceId), ends at $end")
+            onAppBackgrounded(
+                devices = listOf(WakeTarget(deviceId = deviceId, deviceName = deviceName)),
+                controllerId = controllerId,
+                durationMs = durationMs,
+            )
         }
 
         fun onAppForegrounded() {
-            cancelAlarms()
+            val holds = holdStore.readAll()
+            holds.forEach { hold ->
+                cancelAlarms(hold.deviceId)
+                notificationManager.cancel(countdownNotificationId(hold.deviceId))
+            }
             notificationManager.cancel(NOTIFICATION_COUNTDOWN_ID)
             ControllerSirenForegroundService.stopMonitoring(context)
-            if (holdStore.read() != null) {
+            if (holds.isNotEmpty()) {
                 holdStore.clear()
-                Log.i(TAG, "Cleared background wake countdown notification on app foreground")
+                Log.i(TAG, "Cleared ${holds.size} background wake countdown notification(s) on app foreground")
             }
         }
 
-        fun updateProgressInPlace() {
-            val hold = holdStore.read() ?: return
+        fun updateProgressInPlace(deviceId: String? = null) {
+            val targets =
+                if (!deviceId.isNullOrBlank()) {
+                    listOfNotNull(holdStore.read(deviceId))
+                } else {
+                    holdStore.readAll()
+                }
+            if (targets.isEmpty()) return
             val now = System.currentTimeMillis()
-            val remainingMs = (hold.endEpochMs - now).coerceAtLeast(0L)
-            if (remainingMs <= 0L) {
-                cancelProgressAlarm()
-                return
-            }
-            val totalMs = (hold.endEpochMs - hold.startEpochMs).coerceAtLeast(1L)
-            val pct = ((remainingMs * 100L) / totalMs).toInt().coerceIn(0, 100)
-            postCountdownNotification(hold, progressPct = pct)
-            if (remainingMs > PROGRESS_UPDATE_INTERVAL_MS) {
-                scheduleProgressAlarm(now, hold.endEpochMs)
+            targets.forEach { hold ->
+                val remainingMs = (hold.endEpochMs - now).coerceAtLeast(0L)
+                if (remainingMs <= 0L) {
+                    cancelProgressAlarm(hold.deviceId)
+                    return@forEach
+                }
+                val totalMs = (hold.endEpochMs - hold.startEpochMs).coerceAtLeast(1L)
+                val pct = ((remainingMs * 100L) / totalMs).toInt().coerceIn(0, 100)
+                postCountdownNotification(hold, progressPct = pct)
+                if (remainingMs > PROGRESS_UPDATE_INTERVAL_MS) {
+                    scheduleProgressAlarm(hold.deviceId, now, hold.endEpochMs)
+                }
             }
         }
 
@@ -103,7 +136,7 @@ class WakeCountdownController
                     .setContentIntent(openAppPendingIntent())
                     .setCategory(Notification.CATEGORY_PROGRESS)
                     .build()
-            notificationManager.notify(NOTIFICATION_COUNTDOWN_ID, notification)
+            notificationManager.notify(countdownNotificationId(hold.deviceId), notification)
         }
 
         fun showSleepConfirmFailed(hold: ActiveWakeHold) {
@@ -120,13 +153,13 @@ class WakeCountdownController
                     .setContentIntent(openAppPendingIntent())
                     .setCategory(Notification.CATEGORY_STATUS)
                     .build()
-            notificationManager.notify(NOTIFICATION_COUNTDOWN_ID, notification)
+            notificationManager.notify(countdownNotificationId(hold.deviceId), notification)
         }
 
         fun showAsleepConfirmedAndClear(hold: ActiveWakeHold) {
-            cancelAlarms()
-            holdStore.clear()
-            notificationManager.cancel(NOTIFICATION_COUNTDOWN_ID)
+            cancelAlarms(hold.deviceId)
+            holdStore.remove(hold.deviceId)
+            notificationManager.cancel(countdownNotificationId(hold.deviceId))
             ensureChannels()
             val asleepNotification =
                 Notification
@@ -139,17 +172,17 @@ class WakeCountdownController
                     .setContentIntent(openAppPendingIntent())
                     .setCategory(Notification.CATEGORY_STATUS)
                     .build()
-            notificationManager.notify(NOTIFICATION_ASLEEP_ID, asleepNotification)
-            Log.i(TAG, "Sleep confirmed — posted asleep notification for ${hold.deviceName}")
+            notificationManager.notify(asleepNotificationId(hold.deviceId), asleepNotification)
+            Log.i(TAG, "Sleep confirmed — posted asleep notification for ${hold.deviceName} (${hold.deviceId})")
         }
 
-        fun cancelAlarms() {
-            alarmManager.cancel(expiryPendingIntent())
-            cancelProgressAlarm()
+        fun cancelAlarms(deviceId: String) {
+            alarmManager.cancel(expiryPendingIntent(deviceId))
+            cancelProgressAlarm(deviceId)
         }
 
-        private fun cancelProgressAlarm() {
-            alarmManager.cancel(progressPendingIntent())
+        private fun cancelProgressAlarm(deviceId: String) {
+            alarmManager.cancel(progressPendingIntent(deviceId))
         }
 
         private fun postCountdownNotification(
@@ -162,7 +195,7 @@ class WakeCountdownController
                     .Builder(
                         null,
                         "Sleep now",
-                        sleepNowPendingIntent(),
+                        sleepNowPendingIntent(hold.deviceId),
                     ).build()
 
             val notification =
@@ -183,10 +216,11 @@ class WakeCountdownController
                     .setCategory(Notification.CATEGORY_SERVICE)
                     .build()
 
-            notificationManager.notify(NOTIFICATION_COUNTDOWN_ID, notification)
+            notificationManager.notify(countdownNotificationId(hold.deviceId), notification)
         }
 
         private fun scheduleProgressAlarm(
+            deviceId: String,
             nowMs: Long,
             endEpochMs: Long,
         ) {
@@ -196,10 +230,10 @@ class WakeCountdownController
                 alarmManager.setAndAllowWhileIdle(
                     AlarmManager.RTC_WAKEUP,
                     nextMs,
-                    progressPendingIntent(),
+                    progressPendingIntent(deviceId),
                 )
             }.onFailure { err ->
-                Log.w(TAG, "Failed to schedule progress alarm: ${err.message}")
+                Log.w(TAG, "Failed to schedule progress alarm for $deviceId: ${err.message}")
             }
         }
 
@@ -257,31 +291,40 @@ class WakeCountdownController
             )
         }
 
-        private fun expiryPendingIntent(): PendingIntent {
-            val intent = Intent(context, WakeHoldAlarmReceiver::class.java).setAction(ACTION_HOLD_EXPIRED)
-            return PendingIntent.getBroadcast(
-                context,
-                REQ_EXPIRY,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        private fun expiryPendingIntent(deviceId: String): PendingIntent =
+            deviceBroadcastPendingIntent(
+                action = ACTION_HOLD_EXPIRED,
+                deviceId = deviceId,
+                requestCode = scopedId(REQ_EXPIRY_BASE, deviceId),
             )
-        }
 
-        private fun progressPendingIntent(): PendingIntent {
-            val intent = Intent(context, WakeHoldAlarmReceiver::class.java).setAction(ACTION_UPDATE_PROGRESS)
-            return PendingIntent.getBroadcast(
-                context,
-                REQ_PROGRESS,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        private fun progressPendingIntent(deviceId: String): PendingIntent =
+            deviceBroadcastPendingIntent(
+                action = ACTION_UPDATE_PROGRESS,
+                deviceId = deviceId,
+                requestCode = scopedId(REQ_PROGRESS_BASE, deviceId),
             )
-        }
 
-        private fun sleepNowPendingIntent(): PendingIntent {
-            val intent = Intent(context, WakeHoldAlarmReceiver::class.java).setAction(ACTION_SLEEP_NOW)
+        private fun sleepNowPendingIntent(deviceId: String): PendingIntent =
+            deviceBroadcastPendingIntent(
+                action = ACTION_SLEEP_NOW,
+                deviceId = deviceId,
+                requestCode = scopedId(REQ_SLEEP_NOW_BASE, deviceId),
+            )
+
+        private fun deviceBroadcastPendingIntent(
+            action: String,
+            deviceId: String,
+            requestCode: Int,
+        ): PendingIntent {
+            val intent =
+                Intent(context, WakeHoldAlarmReceiver::class.java)
+                    .setAction(action)
+                    .setData(Uri.parse("trace://wake/$action/${Uri.encode(deviceId)}"))
+                    .putExtra(EXTRA_DEVICE_ID, deviceId)
             return PendingIntent.getBroadcast(
                 context,
-                REQ_SLEEP_NOW,
+                requestCode,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
@@ -304,10 +347,29 @@ class WakeCountdownController
             const val ACTION_HOLD_EXPIRED = "com.livetracker.controller.ACTION_WAKE_HOLD_EXPIRED"
             const val ACTION_UPDATE_PROGRESS = "com.livetracker.controller.ACTION_WAKE_UPDATE_PROGRESS"
             const val ACTION_SLEEP_NOW = "com.livetracker.controller.ACTION_WAKE_SLEEP_NOW"
+            const val EXTRA_DEVICE_ID = "extra_device_id"
 
+            private const val ID_BUCKET_SIZE = 100_000
+            private const val COUNTDOWN_NOTIF_BASE = 100_000
+            private const val ASLEEP_NOTIF_BASE = 200_000
+            private const val MONITOR_NOTIF_BASE = 300_000
+            private const val REQ_EXPIRY_BASE = 400_000
+            private const val REQ_PROGRESS_BASE = 500_000
+            private const val REQ_SLEEP_NOW_BASE = 600_000
             private const val REQ_OPEN_APP = 4100
-            private const val REQ_EXPIRY = 4101
-            private const val REQ_PROGRESS = 4102
-            private const val REQ_SLEEP_NOW = 4103
+
+            internal fun scopedId(
+                base: Int,
+                deviceId: String,
+            ): Int = base + ((deviceId.hashCode() and 0x7FFF_FFFF) % ID_BUCKET_SIZE)
+
+            internal fun countdownNotificationId(deviceId: String): Int =
+                scopedId(COUNTDOWN_NOTIF_BASE, deviceId)
+
+            internal fun asleepNotificationId(deviceId: String): Int =
+                scopedId(ASLEEP_NOTIF_BASE, deviceId)
+
+            internal fun monitorNotificationId(deviceId: String): Int =
+                scopedId(MONITOR_NOTIF_BASE, deviceId)
         }
     }

@@ -1,5 +1,7 @@
 package com.livetracker.feature.map
 
+import com.livetracker.core.designsystem.theme.AppThemeMode
+
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.livetracker.core.common.AppError
@@ -62,7 +64,7 @@ class MapViewModel
         private val sirenDetector: LocationOffSirenDetector = LocationOffSirenDetector(),
     ) : ViewModel() {
         private val logger: Logger = Logger.getLogger("MapViewModel")
-        private val leaseController = LeaseSessionController()
+        private val leaseControllers: MutableMap<String, LeaseSessionController> = mutableMapOf()
 
         private val _state = MutableStateFlow(MapUiState())
         val state: StateFlow<MapUiState> = _state.asStateFlow()
@@ -93,15 +95,15 @@ class MapViewModel
         private var lastSyncedAtMs: Long? = null
         private var graceJob: Job? = null
         private var syncTimeoutJob: Job? = null
-        private var leaseRenewJob: Job? = null
+        private val leaseRenewJobs: MutableMap<String, Job> = mutableMapOf()
         private var stopDebounceJob: Job? = null
-        private var liveTickJob: Job? = null
-        private var liveTelemetryJob: Job? = null
-        private var interpolationJob: Job? = null
+        private val liveTickJobs: MutableMap<String, Job> = mutableMapOf()
+        private val liveTelemetryJobs: MutableMap<String, Job> = mutableMapOf()
+        private val interpolationJobs: MutableMap<String, Job> = mutableMapOf()
         private var delayedRefreshJob: Job? = null
         private var clockTickJob: Job? = null
         private var periodicRefreshJob: Job? = null
-        private var commandVerifyJob: Job? = null
+        private val commandVerifyJobs: MutableMap<String, Job> = mutableMapOf()
         private var locationOnVerifyJob: Job? = null
 
         init {
@@ -155,22 +157,18 @@ class MapViewModel
             isHostStarted = true
             stopDebounceJob?.cancel()
             stopDebounceJob = null
-            leaseController.onStartResumed()
+            leaseControllers.values.forEach { it.onStartResumed() }
 
             startResumeGrace()
             startClockTicker()
             startPeriodicDeviceRefresh()
             refreshDevices()
 
-            val selectedId = leaseController.state.activeDeviceId ?: _state.value.selectedDeviceId
-            if (selectedId != null) {
-                if (leaseRenewJob?.isActive != true) {
-                    startLeaseLoop(selectedId)
-                }
-                if (liveTickJob?.isActive != true || liveTelemetryJob?.isActive != true) {
-                    observeLiveTicks(selectedId)
-                }
+            val selectedId = _state.value.selectedDeviceId ?: leaseControllers.entries.firstOrNull { it.value.state.activeDeviceId != null }?.key
+            if (selectedId != null && leaseRenewJobs[selectedId]?.isActive != true) {
+                startLeaseLoop(selectedId)
             }
+            syncLiveSubscriptions(selectedId)
         }
 
         /**
@@ -184,14 +182,23 @@ class MapViewModel
             clockTickJob = null
             periodicRefreshJob?.cancel()
             periodicRefreshJob = null
-            val activeId = leaseController.state.activeDeviceId ?: return
-            leaseController.onStopRequested(clock.nowEpochMillis())
+            val activeEntries =
+                leaseControllers.entries
+                    .filter { it.value.state.activeDeviceId != null }
+                    .map { it.key to it.value }
+            if (activeEntries.isEmpty()) return
+            val stopAt = clock.nowEpochMillis()
+            activeEntries.forEach { (_, controller) -> controller.onStopRequested(stopAt) }
             stopDebounceJob?.cancel()
             stopDebounceJob =
                 viewModelScope.launch {
-                    delay(leaseController.onStopDebounceMs)
-                    if (leaseController.shouldReleaseAfterStop(clock.nowEpochMillis())) {
-                        releaseActiveLease(activeId)
+                    val debounceMs = activeEntries.first().second.onStopDebounceMs
+                    delay(debounceMs)
+                    val checkAt = clock.nowEpochMillis()
+                    activeEntries.forEach { (deviceId, controller) ->
+                        if (controller.shouldReleaseAfterStop(checkAt)) {
+                            releaseActiveLease(deviceId)
+                        }
                     }
                 }
         }
@@ -271,10 +278,10 @@ class MapViewModel
                     errorMessage = null,
                 )
             }
-            if (selected != null && (liveTickJob?.isActive != true || liveTelemetryJob?.isActive != true)) {
-                observeLiveTicks(selected)
-            }
-            if (selected != null && leaseController.state.activeDeviceId != selected) {
+            syncLiveSubscriptions(selected)
+            if (selected != null && leaseRenewJobs[selected]?.isActive != true &&
+                powerTransitions[selected] != PowerTransitionState.SLEEPING
+            ) {
                 startLeaseLoop(selected)
             }
         }
@@ -284,41 +291,48 @@ class MapViewModel
             _state.update { it.copy(syncState = SyncState.Syncing(startedAtMs = now, lastSyncedAtMs = lastSyncedAtMs)) }
             startSyncTimeout(now)
             refreshDevices()
-            val selected = leaseController.state.activeDeviceId ?: _state.value.selectedDeviceId
-            if (selected != null && (liveTickJob?.isActive != true || liveTelemetryJob?.isActive != true)) {
-                observeLiveTicks(selected)
-            }
+            syncLiveSubscriptions(_state.value.selectedDeviceId)
         }
 
         fun selectDevice(deviceId: String) {
-            val previousId = leaseController.state.activeDeviceId
-            val previousSeq = leaseController.state.leaseSeq
-            if (previousId != deviceId) {
+            val previousId = _state.value.selectedDeviceId ?: leaseControllers.keys.firstOrNull()
+            val previousSeq = previousId?.let { leaseControllers[it]?.state?.leaseSeq }
+            if (previousId != null && previousId != deviceId) {
                 sirenDetector.reset("device_switch")
                 sirenSoundEngine?.stop("device_switch")
             }
+            val targetLease = leaseControllers[deviceId]?.state
+            val nowMs = clock.nowEpochMillis()
             _state.update {
                 it.copy(
                     selectedDeviceId = deviceId,
                     leaseStatusMessage = null,
+                    leaseActive = targetLease?.hasActiveLease == true,
+                    leaseExpiresAtIso = targetLease?.serverExpiresAtIso,
+                    wakeRemainingMillis = leaseControllers[deviceId]?.remainingWakeMillis(nowMs),
                     sirenDryRunAlertDeviceId = if (previousId != deviceId) null else it.sirenDryRunAlertDeviceId,
                     sirenDryRunAlertDeviceName = if (previousId != deviceId) null else it.sirenDryRunAlertDeviceName,
                 )
             }
-            if (previousId != null && previousId != deviceId) {
-                leaseRenewJob?.cancel()
-                leaseRenewJob = null
+            if (previousId != null && previousId != deviceId && !isDeviceAwakeOrWaking(previousId)) {
+                leaseRenewJobs.remove(previousId)?.cancel()
                 viewModelScope.launch { releaseActiveLease(previousId, previousSeq) }
             }
-            startLeaseLoop(deviceId)
-            observeLiveTicks(deviceId)
+            if (leaseRenewJobs[deviceId]?.isActive != true) {
+                startLeaseLoop(deviceId)
+            }
+            if (liveTickJobs[deviceId]?.isActive != true || liveTelemetryJobs[deviceId]?.isActive != true) {
+                observeLiveTicks(deviceId)
+            }
         }
 
         fun wakeDevice(deviceId: String) {
             setPowerTransition(deviceId, PowerTransitionState.WAKING)
             _state.update { it.copy(leaseStatusMessage = "Waking tracker… waiting for confirmation") }
-            startLeaseLoop(deviceId)
-            if (liveTickJob?.isActive != true) {
+            if (leaseRenewJobs[deviceId]?.isActive != true) {
+                startLeaseLoop(deviceId)
+            }
+            if (liveTickJobs[deviceId]?.isActive != true || liveTelemetryJobs[deviceId]?.isActive != true) {
                 observeLiveTicks(deviceId)
             }
             val repo = commandRepository
@@ -347,9 +361,11 @@ class MapViewModel
         }
 
         fun sleepDevice(deviceId: String) {
-            val expectedSeq = leaseController.state.leaseSeq
-            sirenDetector.reset("sleep")
-            sirenSoundEngine?.stop("device_sleep")
+            val expectedSeq = leaseControllers[deviceId]?.state?.leaseSeq
+            if (_state.value.selectedDeviceId == deviceId || sirenSoundEngine?.activeDeviceId == deviceId) {
+                sirenDetector.reset("sleep")
+                sirenSoundEngine?.stop("device_sleep")
+            }
             setPowerTransition(deviceId, PowerTransitionState.SLEEPING)
             _state.update {
                 it.copy(
@@ -358,8 +374,7 @@ class MapViewModel
                     sirenDryRunAlertDeviceName = if (it.sirenDryRunAlertDeviceId == deviceId) null else it.sirenDryRunAlertDeviceName,
                 )
             }
-            leaseRenewJob?.cancel()
-            leaseRenewJob = null
+            leaseRenewJobs.remove(deviceId)?.cancel()
             viewModelScope.launch {
                 val repo = commandRepository
                 if (repo == null) {
@@ -563,17 +578,11 @@ class MapViewModel
             locationOnErrors = locationOnErrors - deviceId
             liveStreamingLastSeenMs = liveStreamingLastSeenMs - deviceId
             powerTransitions = powerTransitions - deviceId
-            if (leaseController.state.activeDeviceId == deviceId) {
-                leaseRenewJob?.cancel()
-                leaseRenewJob = null
-                liveTickJob?.cancel()
-                liveTickJob = null
-                liveTelemetryJob?.cancel()
-                liveTelemetryJob = null
-                interpolationJob?.cancel()
-                interpolationJob = null
-                leaseController.onReleased()
-            }
+            commandVerifyJobs.remove(deviceId)?.cancel()
+            interpolationJobs.remove(deviceId)?.cancel()
+            leaseRenewJobs.remove(deviceId)?.cancel()
+            cancelLiveObservation(deviceId)
+            leaseControllers.remove(deviceId)?.onReleased()
             val items = mapToItems(cachedDevices, clock.nowEpochMillis(), _state.value.isWithinResumeGrace)
             _state.update { current ->
                 val nextSelected =
@@ -590,8 +599,11 @@ class MapViewModel
             }
         }
 
-        fun navigateTo(route: ControllerRoute) {
-            if (!canAccessRoute(route, _state.value.isOwner)) {
+        fun navigateTo(
+            route: ControllerRoute,
+            confirmedOwner: Boolean = false,
+        ) {
+            if (!canAccessRoute(route, _state.value.isOwner || confirmedOwner)) {
                 logger.warning("Blocked unauthorized route access: $route")
                 return
             }
@@ -614,14 +626,19 @@ class MapViewModel
         }
 
         fun releaseLeaseForLogout() {
-            val activeId = leaseController.state.activeDeviceId ?: return
-            val seq = leaseController.state.leaseSeq
-            leaseRenewJob?.cancel()
-            leaseRenewJob = null
+            val activeEntries =
+                leaseControllers.entries
+                    .filter { it.value.state.activeDeviceId != null }
+                    .map { it.key to it.value.state.leaseSeq }
+            if (activeEntries.isEmpty()) return
+            leaseRenewJobs.values.forEach { it.cancel() }
+            leaseRenewJobs.clear()
             stopDebounceJob?.cancel()
             stopDebounceJob = null
             viewModelScope.launch {
-                releaseActiveLease(activeId, seq)
+                activeEntries.forEach { (deviceId, seq) ->
+                    releaseActiveLease(deviceId, seq)
+                }
             }
         }
 
@@ -722,26 +739,75 @@ class MapViewModel
                 }
         }
 
+        private fun leaseControllerFor(deviceId: String): LeaseSessionController =
+            leaseControllers.getOrPut(deviceId) { LeaseSessionController() }
+
+        private fun isDeviceAwakeOrWaking(deviceId: String): Boolean {
+            val dev = cachedDevices.firstOrNull { it.id == deviceId }
+            val isAwake = dev != null && dev.powerState != TrackerPowerState.SLEEP_STANDBY
+            return isAwake ||
+                powerTransitions[deviceId] == PowerTransitionState.WAKING ||
+                isLiveStreamingFresh(deviceId, clock.nowEpochMillis())
+        }
+
+        private fun cancelLiveObservation(deviceId: String) {
+            liveTickJobs.remove(deviceId)?.cancel()
+            liveTelemetryJobs.remove(deviceId)?.cancel()
+        }
+
+        private fun syncLiveSubscriptions(selectedId: String?) {
+            val nowMs = clock.nowEpochMillis()
+            val targetIds =
+                buildSet {
+                    if (selectedId != null) add(selectedId)
+                    cachedDevices.forEach { dev ->
+                        val isAwake = dev.powerState != TrackerPowerState.SLEEP_STANDBY
+                        val isWaking = powerTransitions[dev.id] == PowerTransitionState.WAKING
+                        if (isAwake || isWaking || isLiveStreamingFresh(dev.id, nowMs)) {
+                            add(dev.id)
+                        }
+                    }
+                }
+            targetIds.forEach { id ->
+                if (liveTickJobs[id]?.isActive != true || liveTelemetryJobs[id]?.isActive != true) {
+                    observeLiveTicks(id)
+                }
+            }
+            val staleIds = (liveTickJobs.keys + liveTelemetryJobs.keys) - targetIds
+            staleIds.forEach { id -> cancelLiveObservation(id) }
+            cachedDevices.forEach { dev ->
+                if (dev.powerState != TrackerPowerState.SLEEP_STANDBY &&
+                    powerTransitions[dev.id] != PowerTransitionState.SLEEPING &&
+                    leaseRenewJobs[dev.id]?.isActive != true
+                ) {
+                    startLeaseLoop(dev.id)
+                }
+            }
+        }
+
         private fun startLeaseLoop(deviceId: String) {
             val repo = leaseRepository ?: return
             val controllerId = controllerIdProvider.getOrCreateId()
+            val leaseController = leaseControllerFor(deviceId)
             leaseController.onOpenDevice(deviceId, LeaseType.LIVE, clock.nowEpochMillis())
-            leaseRenewJob?.cancel()
-            leaseRenewJob =
+            leaseRenewJobs.remove(deviceId)?.cancel()
+            leaseRenewJobs[deviceId] =
                 viewModelScope.launch {
                     while (true) {
                         val now = clock.nowEpochMillis()
                         if (leaseController.isCeilingExceeded(now)) {
-                            sirenDetector.reset("wake_ceiling_15m")
-                            sirenSoundEngine?.stop("wake_ceiling_15m")
-                            _state.update {
-                                it.copy(
-                                    leaseActive = false,
-                                    wakeRemainingMillis = 0L,
-                                    leaseStatusMessage = "15-min wake ceiling reached — tracker returning to standby",
-                                    sirenDryRunAlertDeviceId = null,
-                                    sirenDryRunAlertDeviceName = null,
-                                )
+                            if (_state.value.selectedDeviceId == deviceId) {
+                                sirenDetector.reset("wake_ceiling_15m")
+                                sirenSoundEngine?.stop("wake_ceiling_15m")
+                                _state.update {
+                                    it.copy(
+                                        leaseActive = false,
+                                        wakeRemainingMillis = 0L,
+                                        leaseStatusMessage = "15-min wake ceiling reached — tracker returning to standby",
+                                        sirenDryRunAlertDeviceId = null,
+                                        sirenDryRunAlertDeviceName = null,
+                                    )
+                                }
                             }
                             releaseActiveLease(deviceId)
                             break
@@ -750,25 +816,29 @@ class MapViewModel
                             is AppResult.Success -> {
                                 val updatedNow = clock.nowEpochMillis()
                                 val updated = leaseController.onRenewResult(res.value, updatedNow)
-                                _state.update {
-                                    it.copy(
-                                        leaseActive = updated.hasActiveLease,
-                                        leaseExpiresAtIso = updated.serverExpiresAtIso,
-                                        wakeRemainingMillis =
-                                            leaseController.remainingWakeMillis(updatedNow),
-                                        controllerLastHeartbeatEpochMillis = updatedNow,
-                                        leaseStatusMessage = null,
-                                    )
+                                if (_state.value.selectedDeviceId == deviceId) {
+                                    _state.update {
+                                        it.copy(
+                                            leaseActive = updated.hasActiveLease,
+                                            leaseExpiresAtIso = updated.serverExpiresAtIso,
+                                            wakeRemainingMillis =
+                                                leaseController.remainingWakeMillis(updatedNow),
+                                            controllerLastHeartbeatEpochMillis = updatedNow,
+                                            leaseStatusMessage = null,
+                                        )
+                                    }
+                                } else {
+                                    _state.update {
+                                        it.copy(controllerLastHeartbeatEpochMillis = updatedNow)
+                                    }
                                 }
                             }
 
                             is AppResult.Failure -> {
                                 val msg = res.error.toUserMessage()
                                 logger.log(Level.WARNING, "acquireOrRenew lease failed for $deviceId: $msg")
-                                _state.update {
-                                    it.copy(
-                                        leaseStatusMessage = msg,
-                                    )
+                                if (_state.value.selectedDeviceId == deviceId) {
+                                    _state.update { it.copy(leaseStatusMessage = msg) }
                                 }
                             }
                         }
@@ -779,19 +849,18 @@ class MapViewModel
 
         private suspend fun releaseActiveLease(
             deviceId: String,
-            expectedSeq: Long? = leaseController.state.leaseSeq,
+            expectedSeq: Long? = leaseControllers[deviceId]?.state?.leaseSeq,
         ) {
             val repo = leaseRepository ?: return
             val controllerId = controllerIdProvider.getOrCreateId()
-            val isStillActive = leaseController.state.activeDeviceId == deviceId
-            if (isStillActive) {
-                leaseRenewJob?.cancel()
-                leaseRenewJob = null
-            }
+            leaseRenewJobs.remove(deviceId)?.cancel()
             when (val res = repo.release(controllerId, deviceId, LeaseType.LIVE, expectedSeq)) {
                 is AppResult.Success -> {
-                    if (leaseController.state.activeDeviceId == deviceId) {
-                        leaseController.onReleased()
+                    val controller = leaseControllers[deviceId]
+                    if (controller?.state?.activeDeviceId == deviceId) {
+                        controller.onReleased()
+                    }
+                    if (_state.value.selectedDeviceId == deviceId) {
                         sirenDetector.reset("lease_released")
                         sirenSoundEngine?.stop("lease_released")
                         _state.update {
@@ -814,8 +883,8 @@ class MapViewModel
 
         private fun observeLiveTicks(deviceId: String) {
             val repo = broadcastRepository ?: return
-            liveTelemetryJob?.cancel()
-            liveTelemetryJob =
+            liveTelemetryJobs.remove(deviceId)?.cancel()
+            liveTelemetryJobs[deviceId] =
                 viewModelScope.launch {
                     while (true) {
                         var streamFailed = false
@@ -832,8 +901,8 @@ class MapViewModel
                         delay(LIVE_TICK_RETRY_DELAY_MS)
                     }
                 }
-            liveTickJob?.cancel()
-            liveTickJob =
+            liveTickJobs.remove(deviceId)?.cancel()
+            liveTickJobs[deviceId] =
                 viewModelScope.launch {
                     while (true) {
                         var streamFailed = false
@@ -901,7 +970,7 @@ class MapViewModel
                                 if (powerTransitions[deviceId] == PowerTransitionState.WAKING &&
                                     fixAgeMs <= LIVE_STREAM_EXPIRY_MS
                                 ) {
-                                    commandVerifyJob?.cancel()
+                                    commandVerifyJobs.remove(deviceId)?.cancel()
                                     setPowerTransition(deviceId, PowerTransitionState.IDLE)
                                     updateLocalPowerState(deviceId, TrackerPowerState.AWAKE_LIVE)
                                     _state.update { it.copy(leaseStatusMessage = "Awake verified (live signal)") }
@@ -926,8 +995,8 @@ class MapViewModel
                 updateDevicePosition(deviceId, target)
                 return
             }
-            interpolationJob?.cancel()
-            interpolationJob =
+            interpolationJobs.remove(deviceId)?.cancel()
+            interpolationJobs[deviceId] =
                 viewModelScope.launch {
                     for (step in 1..INTERPOLATION_STEPS) {
                         val fraction = step.toFloat() / INTERPOLATION_STEPS.toFloat()
@@ -1049,8 +1118,8 @@ class MapViewModel
             target: CommandType,
         ) {
             val cmdRepo = commandRepository ?: return
-            commandVerifyJob?.cancel()
-            commandVerifyJob =
+            commandVerifyJobs.remove(deviceId)?.cancel()
+            commandVerifyJobs[deviceId] =
                 viewModelScope.launch {
                     val isWake = target == CommandType.WAKE
                     var resolved = false
@@ -1192,6 +1261,8 @@ class MapViewModel
 
             // Phase 1 dry-run siren: evaluate the EXACT same telemetry event & timestamp
             // (15 s freshness gate inside LocationOffSirenDetector, zero second detector/subscription).
+            // Unselected devices update their overlays above without mutating single-device siren state.
+            if (deviceId != _state.value.selectedDeviceId) return
             val nowMs = clock.nowEpochMillis()
             val item = _state.value.devices.firstOrNull { it.device.id == deviceId }
             val isAwake = item?.isEffectivelyAwake == true
@@ -1209,7 +1280,7 @@ class MapViewModel
             ) {
                 is SirenEvaluation.WouldFire -> {
                     val label = item?.device?.label ?: deviceId.take(8)
-                    val leaseId = leaseController.state.leaseSeq?.let { "$deviceId:$it" } ?: "none"
+                    val leaseId = leaseControllers[deviceId]?.state?.leaseSeq?.let { "$deviceId:$it" } ?: "none"
                     if (sirenSoundEngine != null) {
                         if (_state.value.settings.sirenEnabled) {
                             sirenSoundEngine.start(
@@ -1330,15 +1401,21 @@ class MapViewModel
         override fun onCleared() {
             graceJob?.cancel()
             syncTimeoutJob?.cancel()
-            leaseRenewJob?.cancel()
+            leaseRenewJobs.values.forEach { it.cancel() }
+            leaseRenewJobs.clear()
+            leaseControllers.clear()
             stopDebounceJob?.cancel()
-            liveTickJob?.cancel()
-            liveTelemetryJob?.cancel()
-            interpolationJob?.cancel()
+            liveTickJobs.values.forEach { it.cancel() }
+            liveTickJobs.clear()
+            liveTelemetryJobs.values.forEach { it.cancel() }
+            liveTelemetryJobs.clear()
+            interpolationJobs.values.forEach { it.cancel() }
+            interpolationJobs.clear()
             delayedRefreshJob?.cancel()
             clockTickJob?.cancel()
             periodicRefreshJob?.cancel()
-            commandVerifyJob?.cancel()
+            commandVerifyJobs.values.forEach { it.cancel() }
+            commandVerifyJobs.clear()
             locationOnVerifyJob?.cancel()
             sirenSoundEngine?.stop("viewmodel_cleared")
             super.onCleared()

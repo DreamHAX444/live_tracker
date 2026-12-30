@@ -11,6 +11,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.livetracker.core.designsystem.theme.LocalSettingsColors
+import com.livetracker.core.designsystem.theme.SettingsTokens
 import com.livetracker.core.designsystem.theme.TraceTokens
 import com.livetracker.core.domain.model.DeviceHealthState
 
@@ -24,25 +26,27 @@ fun SyncingChip(
     modifier: Modifier = Modifier,
     label: String = "Syncing…",
 ) {
+    val colors = LocalSettingsColors.current
     Row(
         modifier =
             modifier
                 .background(
-                    color = TraceTokens.Syncing.copy(alpha = 0.16f),
-                    shape = RoundedCornerShape(TraceTokens.RadiusPill),
-                ).padding(horizontal = TraceTokens.SpaceMd, vertical = TraceTokens.SpaceXs),
+                    color = TraceTokens.Syncing.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(SettingsTokens.RadiusPill),
+                ).padding(horizontal = SettingsTokens.SpaceMd, vertical = SettingsTokens.SpaceXs),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(TraceTokens.SpaceSm),
+        horizontalArrangement = Arrangement.spacedBy(SettingsTokens.SpaceSm),
     ) {
         DeviceStateDot(
             healthState = DeviceHealthState.IDLE_HEALTHY,
             isSyncing = true,
             size = 10.dp,
+            isDarkSurface = colors.isDark,
         )
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurface,
+            style = SettingsTokens.BodySmall,
+            color = colors.textPrimary,
         )
     }
 }

@@ -2,6 +2,7 @@ package com.livetracker.feature.auth
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.livetracker.core.common.AppError
 import com.livetracker.core.common.AppResult
 import com.livetracker.core.common.toUserMessage
 import com.livetracker.core.designsystem.component.PostPinStage
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.logging.Logger
 import javax.inject.Inject
 
@@ -37,6 +39,7 @@ class AuthViewModel
         private val _state = MutableStateFlow<AuthGateState>(AuthGateState.Initializing)
         val state: StateFlow<AuthGateState> = _state.asStateFlow()
         private var lockoutTickerJob: Job? = null
+        private var postPinLoadJob: Job? = null
 
         init {
             viewModelScope.launch {
@@ -140,13 +143,15 @@ class AuthViewModel
             val current = _state.value as? AuthGateState.Locked ?: return
             if (current.isVerifying) return
             viewModelScope.launch {
+                val startedAt = System.currentTimeMillis()
                 _state.value = current.copy(isVerifying = true, errorMessage = null)
                 val outcome =
                     withContext(Dispatchers.Default) {
                         pinLockManager.verifyPin(pin)
                     }
+                val verifyElapsedMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L)
                 when (outcome) {
-                    PinVerifyOutcome.Unlocked -> beginPostPinLoad()
+                    PinVerifyOutcome.Unlocked -> beginPostPinLoad(initialElapsedMs = verifyElapsedMs)
                     PinVerifyOutcome.NotConfigured -> _state.value = AuthGateState.PinSetup()
                     is PinVerifyOutcome.StorageError ->
                         _state.value = current.copy(isVerifying = false, errorMessage = outcome.message)
@@ -202,13 +207,32 @@ class AuthViewModel
         }
 
         fun retryPostPinLoad() {
+            postPinLoadJob?.cancel()
+            postPinLoadJob =
+                viewModelScope.launch {
+                    beginPostPinLoad()
+                }
+        }
+
+        fun cancelPostPinLoad() {
+            postPinLoadJob?.cancel()
+            postPinLoadJob = null
             viewModelScope.launch {
-                beginPostPinLoad()
+                when (val status = pinLockManager.readStatus()) {
+                    is PinStatus.Configured -> {
+                        _state.value = AuthGateState.Locked(remainingLockoutMillis = status.remainingLockoutMillis)
+                        startLockoutTickerIfNeeded(status.remainingLockoutMillis)
+                    }
+                    PinStatus.NotConfigured -> _state.value = AuthGateState.PinSetup()
+                    is PinStatus.Corrupted -> onSignInError(status.message)
+                }
             }
         }
 
         fun signOut() {
             cancelLockoutTicker()
+            postPinLoadJob?.cancel()
+            postPinLoadJob = null
             viewModelScope.launch {
                 runCatching { authSessionRepository?.signOut() }
                     .onFailure { err -> logger.warning("Sign-out call failed: ${err.message}") }
@@ -218,7 +242,7 @@ class AuthViewModel
             }
         }
 
-        private suspend fun beginPostPinLoad() {
+        private suspend fun beginPostPinLoad(initialElapsedMs: Long = 0L) {
             cancelLockoutTicker()
             val authRepo = authSessionRepository
             val profRepo = profileRepository
@@ -227,28 +251,62 @@ class AuthViewModel
                 return
             }
 
-            _state.value = AuthGateState.PostPinLoading(stage = PostPinStage.RESTORING_SESSION)
+            val startMs = System.currentTimeMillis() - initialElapsedMs.coerceAtLeast(0L)
+            _state.value =
+                AuthGateState.PostPinLoading(
+                    stage = PostPinStage.RESTORING_SESSION,
+                    elapsedMillis = initialElapsedMs.coerceAtLeast(0L),
+                )
             val userId = authRepo.currentUserId()
             if (userId == null) {
                 _state.value = AuthGateState.SignedOut(errorMessage = "Session expired. Sign in again.")
                 return
             }
 
-            _state.value = AuthGateState.PostPinLoading(stage = PostPinStage.LOADING_DEVICES)
-            when (val result = profRepo.getCurrentProfile(userId)) {
-                is AppResult.Failure ->
+            _state.value =
+                AuthGateState.PostPinLoading(
+                    stage = PostPinStage.LOADING_DEVICES,
+                    elapsedMillis = (System.currentTimeMillis() - startMs).coerceAtLeast(0L),
+                )
+            val timedResult =
+                withTimeoutOrNull(POST_PIN_TIMEOUT_MS) {
+                    profRepo.getCurrentProfile(userId)
+                }
+            val elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
+            if (timedResult == null) {
+                _state.value =
+                    AuthGateState.PostPinLoading(
+                        stage = PostPinStage.LOADING_DEVICES,
+                        errorMessage = "Connection timed out after 10s. Check your network and retry.",
+                        elapsedMillis = elapsedMs,
+                        isTimedOut = true,
+                    )
+                return
+            }
+            when (timedResult) {
+                is AppResult.Failure -> {
+                    val isOffline = timedResult.error is AppError.Network
                     _state.value =
                         AuthGateState.PostPinLoading(
                             stage = PostPinStage.LOADING_DEVICES,
-                            errorMessage = result.error.toUserMessage(),
+                            errorMessage =
+                                if (isOffline) {
+                                    "No internet on this phone — couldn't load your account. Check connection and retry."
+                                } else {
+                                    timedResult.error.toUserMessage()
+                                },
+                            elapsedMillis = elapsedMs,
+                            isOfflineError = isOffline,
                         )
+                }
                 is AppResult.Success -> {
-                    val profile = result.value
+                    val profile = timedResult.value
                     if (profile == null) {
                         _state.value =
                             AuthGateState.PostPinLoading(
                                 stage = PostPinStage.LOADING_DEVICES,
                                 errorMessage = "Profile row not found. Contact the owner to confirm account setup.",
+                                elapsedMillis = elapsedMs,
                             )
                     } else {
                         _state.value = AuthGateState.Unlocked(profile = profile)
@@ -290,6 +348,7 @@ class AuthViewModel
 
         companion object {
             const val LOCKOUT_TICK_MILLIS: Long = 1_000L
+            const val POST_PIN_TIMEOUT_MS: Long = 10_000L
             private val logger: Logger = Logger.getLogger("AuthViewModel")
         }
     }

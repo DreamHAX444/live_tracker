@@ -2,6 +2,8 @@
 
 package com.livetracker.feature.map
 
+import com.livetracker.core.designsystem.theme.LocalSettingsColors
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -62,6 +64,7 @@ internal fun HomeTopArea(
     selectedDeviceName: String,
     selectedHealthState: DeviceHealthState,
     isSelectorOpen: Boolean,
+    selectedIsLocationOff: Boolean = false,
     isSyncing: Boolean = false,
     syncArrivalKey: Any? = null,
     avatarUrl: String?,
@@ -75,6 +78,7 @@ internal fun HomeTopArea(
     HomeDeviceSelectorRow(
         deviceName = selectedDeviceName,
         healthState = selectedHealthState,
+        isLocationOff = selectedIsLocationOff,
         isSelectorOpen = isSelectorOpen,
         isSyncing = isSyncing,
         syncArrivalKey = syncArrivalKey,
@@ -100,6 +104,7 @@ internal fun HomeTopArea(
 private fun HomeDeviceSelectorRow(
     deviceName: String,
     healthState: DeviceHealthState,
+    isLocationOff: Boolean,
     isSelectorOpen: Boolean,
     isSyncing: Boolean,
     syncArrivalKey: Any?,
@@ -150,7 +155,12 @@ private fun HomeDeviceSelectorRow(
                         role = Role.Button,
                         onClick = onPillClick,
                     ).semantics {
-                        contentDescription = "Selected device $deviceName. Tap to switch device."
+                        contentDescription =
+                            if (isLocationOff) {
+                                "Selected device $deviceName, location off. Tap to switch device."
+                            } else {
+                                "Selected device $deviceName. Tap to switch device."
+                            }
                     },
         ) {
             Row(
@@ -187,6 +197,15 @@ private fun HomeDeviceSelectorRow(
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (isLocationOff) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Icon(
+                        imageVector = HomeIcons.LocationOff,
+                        contentDescription = null,
+                        tint = LocalSettingsColors.current.statusWarning,
+                        modifier = Modifier.size(14.dp),
                     )
                 }
                 Spacer(modifier = Modifier.width(6.dp))

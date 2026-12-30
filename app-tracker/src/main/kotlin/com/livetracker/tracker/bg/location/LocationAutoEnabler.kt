@@ -60,16 +60,10 @@ object LocationAutoEnabler {
         val a11yService = LocationToggleAccessibilityService.instance
 
         if (!a11yEnabled || a11yService == null) {
-            Log.w(TAG, "Accessibility unavailable (enabled=$a11yEnabled, connected=${a11yService != null}) -> 1-tap fallback")
-            val accepted = launchOneTapFallback(appContext)
-            if (accepted && waitUntilLocationOn(appContext, VERIFY_WAIT_TIMEOUT_MS)) {
-                return AutoLocationEnableResult.VerifiedOn(
-                    "ACCESSIBILITY_UNAVAILABLE; enabled via 1-tap system dialog",
-                )
-            }
+            Log.w(TAG, "Accessibility unavailable (enabled=$a11yEnabled, connected=${a11yService != null}); tracker is headless (no prompt activity)")
             return AutoLocationEnableResult.Failed(
                 code = "ACCESSIBILITY_NOT_ENABLED",
-                detail = "Automatic path unavailable (enable Accessibility in Trace Tracker setup); 1-tap dialog launched",
+                detail = "Automatic location_on unavailable — enable Accessibility manually in Android Settings.",
             )
         }
 
@@ -135,26 +129,6 @@ object LocationAutoEnabler {
                 true
             }.getOrDefault(false)
         }
-    }
-
-    private suspend fun launchOneTapFallback(context: Context): Boolean {
-        val deferred = CompletableDeferred<Boolean>()
-        LocationEnablePromptActivity.pendingDeferred = deferred
-        val intent =
-            Intent(context, LocationEnablePromptActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            }
-        val launched =
-            runCatching {
-                context.startActivity(intent)
-                true
-            }.getOrElse { err ->
-                Log.w(TAG, "Could not launch 1-tap fallback activity: ${err.message}")
-                LocationEnablePromptActivity.pendingDeferred = null
-                false
-            }
-        if (!launched) return false
-        return withTimeoutOrNull(DIALOG_WAIT_TIMEOUT_MS) { deferred.await() } ?: false
     }
 
     private suspend fun waitUntilLocationOn(

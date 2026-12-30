@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.IBinder
 import com.livetracker.controller.MainActivity
 import com.livetracker.controller.di.ControllerSirenServices
+import com.livetracker.controller.wake.WakeCountdownController
 import com.livetracker.core.domain.model.TrackerPowerState
 import com.livetracker.core.domain.policy.SirenEvaluation
 import com.livetracker.core.domain.policy.SirenPlayRequest
@@ -56,9 +57,14 @@ class ControllerSirenForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var notificationManager: NotificationManager
 
-    private var monitorJob: Job? = null
-    private var monitoredDeviceId: String? = null
-    private var monitoredDeviceName: String? = null
+    private data class MonitoredDevice(
+        val deviceId: String,
+        val deviceName: String,
+        var job: Job? = null,
+    )
+
+    private val monitoredDevices = LinkedHashMap<String, MonitoredDevice>()
+    private var foregroundDeviceId: String? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -81,46 +87,60 @@ class ControllerSirenForegroundService : Service() {
                     stopIfIdle()
                     return START_NOT_STICKY
                 }
-                monitoredDeviceId = deviceId
-                monitoredDeviceName = deviceName
+                val entry = monitoredDevices[deviceId]?.copy(deviceName = deviceName) ?: MonitoredDevice(deviceId, deviceName)
+                entry.job?.cancel()
+                monitoredDevices[deviceId] = entry
                 val notif =
-                    if (sirenSoundEngine.isPlaying) {
+                    if (sirenSoundEngine.isPlaying && sirenSoundEngine.activeDeviceId == deviceId) {
                         buildSirenAlertNotification(deviceName)
                     } else {
                         buildMonitoringNotification(deviceName)
                     }
-                startForegroundCompat(notif)
-                startRealtimeMonitor(deviceId, deviceName)
+                postDeviceNotification(deviceId, notif, promoteIfNone = true)
+                startRealtimeMonitor(entry)
             }
 
             ACTION_SIREN_ACTIVE -> {
-                val deviceName = intent.getStringExtra(EXTRA_DEVICE_NAME) ?: monitoredDeviceName ?: "Tracker"
-                startForegroundCompat(buildSirenAlertNotification(deviceName))
+                val deviceId = intent.getStringExtra(EXTRA_DEVICE_ID)
+                val deviceName =
+                    intent.getStringExtra(EXTRA_DEVICE_NAME)
+                        ?: deviceId?.let { monitoredDevices[it]?.deviceName }
+                        ?: foregroundDeviceId?.let { monitoredDevices[it]?.deviceName }
+                        ?: "Tracker"
+                val prevForegroundId = foregroundDeviceId
+                val targetId = deviceId?.takeIf { it.isNotBlank() } ?: prevForegroundId
+                val notifId = targetId?.let { WakeCountdownController.monitorNotificationId(it) } ?: NOTIFICATION_ID
+                if (prevForegroundId != null && prevForegroundId != targetId) {
+                    monitoredDevices[prevForegroundId]?.let { prev ->
+                        notificationManager.notify(
+                            WakeCountdownController.monitorNotificationId(prev.deviceId),
+                            buildMonitoringNotification(prev.deviceName),
+                        )
+                    }
+                }
+                foregroundDeviceId = targetId
+                startForegroundCompat(notifId, buildSirenAlertNotification(deviceName))
             }
 
             ACTION_STOP_SIREN -> {
+                val stoppedDeviceId = sirenSoundEngine.activeDeviceId ?: foregroundDeviceId
                 sirenSoundEngine.stop("notification_stop_action")
-                val devName = monitoredDeviceName
-                if (monitoredDeviceId != null && devName != null) {
-                    notificationManager.notify(NOTIFICATION_ID, buildMonitoringNotification(devName))
-                } else {
-                    stopForegroundAndSelf()
-                }
+                restoreAfterSirenStopped(stoppedDeviceId)
             }
 
             ACTION_SIREN_STOPPED -> {
-                val devName = monitoredDeviceName
-                if (monitoredDeviceId != null && devName != null) {
-                    notificationManager.notify(NOTIFICATION_ID, buildMonitoringNotification(devName))
-                } else {
-                    stopForegroundAndSelf()
-                }
+                restoreAfterSirenStopped(foregroundDeviceId)
             }
 
             ACTION_STOP_MONITOR -> {
-                stopRealtimeMonitor()
-                if (!sirenSoundEngine.isPlaying) {
-                    stopForegroundAndSelf()
+                val deviceId = intent.getStringExtra(EXTRA_DEVICE_ID)
+                if (!deviceId.isNullOrBlank()) {
+                    stopMonitoringDevice(deviceId)
+                } else {
+                    stopAllRealtimeMonitors()
+                    if (!sirenSoundEngine.isPlaying) {
+                        stopForegroundAndSelf()
+                    }
                 }
             }
 
@@ -132,7 +152,7 @@ class ControllerSirenForegroundService : Service() {
     }
 
     override fun onDestroy() {
-        stopRealtimeMonitor()
+        stopAllRealtimeMonitors()
         serviceScope.cancel()
         isRunning = false
         super.onDestroy()
@@ -140,19 +160,17 @@ class ControllerSirenForegroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun startRealtimeMonitor(
-        deviceId: String,
-        deviceName: String,
-    ) {
-        monitorJob?.cancel()
+    private fun startRealtimeMonitor(entry: MonitoredDevice) {
+        val deviceId = entry.deviceId
+        val deviceName = entry.deviceName
         val broadcast = sirenServices.broadcastRepository
         if (broadcast == null) {
             logger.warning("siren_fgs_no_broadcast_repo device=$deviceId")
             return
         }
-        monitorJob =
+        entry.job =
             serviceScope.launch {
-                while (monitoredDeviceId == deviceId) {
+                while (monitoredDevices.containsKey(deviceId)) {
                     try {
                         broadcast
                             .observe(deviceId, MapViewModel.LIVE_TELEMETRY_EVENT)
@@ -223,33 +241,113 @@ class ControllerSirenForegroundService : Service() {
         }
     }
 
-    private fun stopRealtimeMonitor() {
-        monitorJob?.cancel()
-        monitorJob = null
-        monitoredDeviceId = null
-        monitoredDeviceName = null
+    private fun stopMonitoringDevice(deviceId: String) {
+        val removed = monitoredDevices.remove(deviceId)
+        removed?.job?.cancel()
+        val removedNotifId = WakeCountdownController.monitorNotificationId(deviceId)
+        if (foregroundDeviceId == deviceId) {
+            val next = monitoredDevices.values.firstOrNull()
+            if (next != null) {
+                foregroundDeviceId = next.deviceId
+                startForegroundCompat(
+                    WakeCountdownController.monitorNotificationId(next.deviceId),
+                    buildMonitoringNotification(next.deviceName),
+                )
+                notificationManager.cancel(removedNotifId)
+            } else if (!sirenSoundEngine.isPlaying) {
+                foregroundDeviceId = null
+                notificationManager.cancel(removedNotifId)
+                stopForegroundAndSelf()
+            } else {
+                notificationManager.cancel(removedNotifId)
+            }
+        } else {
+            notificationManager.cancel(removedNotifId)
+            if (monitoredDevices.isEmpty() && !sirenSoundEngine.isPlaying) {
+                stopForegroundAndSelf()
+            }
+        }
+    }
+
+    private fun restoreAfterSirenStopped(deviceId: String?) {
+        val entry = deviceId?.let { monitoredDevices[it] } ?: monitoredDevices.values.firstOrNull()
+        if (entry != null) {
+            val prevForegroundId = foregroundDeviceId
+            foregroundDeviceId = entry.deviceId
+            startForegroundCompat(
+                WakeCountdownController.monitorNotificationId(entry.deviceId),
+                buildMonitoringNotification(entry.deviceName),
+            )
+            if (prevForegroundId != null && prevForegroundId != entry.deviceId && !monitoredDevices.containsKey(prevForegroundId)) {
+                notificationManager.cancel(WakeCountdownController.monitorNotificationId(prevForegroundId))
+            }
+        } else {
+            stopForegroundAndSelf()
+        }
+    }
+
+    private fun postDeviceNotification(
+        deviceId: String,
+        notification: Notification,
+        promoteIfNone: Boolean,
+    ) {
+        val notifId = WakeCountdownController.monitorNotificationId(deviceId)
+        val fgId = foregroundDeviceId
+        if (fgId == deviceId || (promoteIfNone && fgId == null)) {
+            foregroundDeviceId = deviceId
+            startForegroundCompat(notifId, notification)
+        } else {
+            // Satisfy any queued startForegroundService() call before onCreate() sets isRunning=true
+            // without displacing the existing foreground device's notification.
+            fgId?.let { existingId ->
+                monitoredDevices[existingId]?.let { existing ->
+                    startForegroundCompat(
+                        WakeCountdownController.monitorNotificationId(existingId),
+                        if (sirenSoundEngine.isPlaying && sirenSoundEngine.activeDeviceId == existingId) {
+                            buildSirenAlertNotification(existing.deviceName)
+                        } else {
+                            buildMonitoringNotification(existing.deviceName)
+                        },
+                    )
+                }
+            }
+            notificationManager.notify(notifId, notification)
+        }
+    }
+
+    private fun stopAllRealtimeMonitors() {
+        monitoredDevices.values.forEach { entry ->
+            entry.job?.cancel()
+            notificationManager.cancel(WakeCountdownController.monitorNotificationId(entry.deviceId))
+        }
+        monitoredDevices.clear()
+        foregroundDeviceId = null
     }
 
     private fun stopIfIdle() {
-        if (!sirenSoundEngine.isPlaying && monitoredDeviceId == null) {
+        if (!sirenSoundEngine.isPlaying && monitoredDevices.isEmpty()) {
             stopForegroundAndSelf()
         }
     }
 
     private fun stopForegroundAndSelf() {
+        foregroundDeviceId = null
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         stopSelf()
     }
 
-    private fun startForegroundCompat(notification: Notification) {
+    private fun startForegroundCompat(
+        notificationId: Int,
+        notification: Notification,
+    ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
-                NOTIFICATION_ID,
+                notificationId,
                 notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
             )
         } else {
-            startForeground(NOTIFICATION_ID, notification)
+            startForeground(notificationId, notification)
         }
     }
 
@@ -370,18 +468,30 @@ class ControllerSirenForegroundService : Service() {
                     .putExtra(EXTRA_DEVICE_ID, deviceId)
                     .putExtra(EXTRA_DEVICE_NAME, deviceName)
             runCatching {
-                context.startForegroundService(intent)
+                if (isRunning) {
+                    context.startService(intent)
+                } else {
+                    context.startForegroundService(intent)
+                }
             }.onFailure { err ->
                 Logger.getLogger("ControllerSirenFGS")
                     .log(Level.WARNING, "Failed to start wake monitor FGS: ${err.message}")
             }
         }
 
-        fun stopMonitoring(context: Context) {
+        fun stopMonitoring(
+            context: Context,
+            deviceId: String? = null,
+        ) {
             if (!isRunning) return
             val intent =
                 Intent(context, ControllerSirenForegroundService::class.java)
                     .setAction(ACTION_STOP_MONITOR)
+                    .apply {
+                        if (!deviceId.isNullOrBlank()) {
+                            putExtra(EXTRA_DEVICE_ID, deviceId)
+                        }
+                    }
             runCatching {
                 context.startService(intent)
             }.onFailure { err ->

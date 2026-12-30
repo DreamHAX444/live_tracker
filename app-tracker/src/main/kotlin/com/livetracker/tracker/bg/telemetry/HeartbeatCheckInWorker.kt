@@ -43,25 +43,26 @@ class HeartbeatCheckInWorker(
             return Result.failure()
         }
 
+        // Always run bootstrapEnrollment so a persisted device_id deleted/revoked on the server
+        // (e.g. after controller Delete + MY_PACKAGE_REPLACED reinstall) is verified and re-registered.
         val deviceId =
-            bgGraph.persistedEnrolledDeviceId()
-                ?: when (val outcome = runEnrollmentBootstrap(bgGraph)) {
-                    is EnrollmentBootstrapOutcome.Enrolled -> outcome.deviceId
+            when (val outcome = runEnrollmentBootstrap(bgGraph)) {
+                is EnrollmentBootstrapOutcome.Enrolled -> outcome.deviceId
 
-                    is EnrollmentBootstrapOutcome.ConfigMissing -> {
-                        Log.e(TAG, "Auto-register config missing: ${outcome.missingKeys.joinToString(", ")}")
-                        return Result.failure()
-                    }
+                is EnrollmentBootstrapOutcome.ConfigMissing -> {
+                    Log.e(TAG, "Auto-register config missing: ${outcome.missingKeys.joinToString(", ")}")
+                    return Result.failure()
+                }
 
-                    is EnrollmentBootstrapOutcome.Halted -> {
-                        Log.w(TAG, "Auto-register halted: ${outcome.reason}")
-                        return if (isTransientEnrollmentFailure(outcome.reason)) {
-                            Result.retry()
-                        } else {
-                            Result.success()
-                        }
+                is EnrollmentBootstrapOutcome.Halted -> {
+                    Log.w(TAG, "Auto-register halted: ${outcome.reason}")
+                    return if (isTransientEnrollmentFailure(outcome.reason)) {
+                        Result.retry()
+                    } else {
+                        Result.success()
                     }
                 }
+            }
 
         val healthRepo = bgGraph.healthSnapshotRepository
         val deviceRepo = bgGraph.deviceRepository
@@ -74,6 +75,7 @@ class HeartbeatCheckInWorker(
 
             else -> {
                 bgGraph.authSessionManager?.refreshIfDue()
+                bgGraph.ensureMediaBroadcastListenersStarted(deviceId)
                 bgGraph.oemPostureDetector.reportDevicePosture(deviceRepo)
                 registerFcmTokenOnCheckIn(bgGraph, deviceRepo)
                 bgGraph.commandConsumer?.consumePending(deviceId)
@@ -84,14 +86,19 @@ class HeartbeatCheckInWorker(
                         Result.success()
                     }
                     is AppResult.Failure -> {
-                        if (hb.error is AppError.Forbidden) {
+                        val errText = hb.error.toString()
+                        if (BgGraph.shouldClearStaleDeviceId(hb.error)) {
                             Log.w(
                                 TAG,
-                                "Device rejected by RLS (likely deleted); clearing local device_id to re-register",
+                                "Device $deviceId rejected or missing in public.devices ($errText); clearing local device_id to re-register",
                             )
                             bgGraph.clearPersistedDeviceId()
+                            bgGraph.cameraCacheCoordinator.invalidateOnReassignment(deviceId)
+                            if (hb.error is AppError.Unauthenticated) {
+                                bgGraph.signOutQuietly()
+                            }
                         }
-                        bgGraph.recordLastBootstrap("HB_FAILED", hb.error.toString())
+                        bgGraph.recordLastBootstrap("HB_FAILED", errText)
                         Result.retry()
                     }
                 }
@@ -117,6 +124,10 @@ class HeartbeatCheckInWorker(
     private fun isTransientEnrollmentFailure(reason: String): Boolean =
         reason == "ANON_SIGN_IN_FAILED" ||
             reason == "AUTO_REGISTER_FAILED" ||
+            reason == "UNAUTHENTICATED" ||
+            reason == "RATE_LIMITED" ||
+            reason.startsWith("HTTP_5") ||
+            reason == "HTTP_429" ||
             reason.startsWith("NETWORK_ERROR")
 
     private suspend fun registerFcmTokenOnCheckIn(

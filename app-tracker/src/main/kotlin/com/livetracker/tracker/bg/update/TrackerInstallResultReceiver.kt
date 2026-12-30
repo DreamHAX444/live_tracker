@@ -18,6 +18,8 @@ class TrackerInstallResultReceiver : BroadcastReceiver() {
     ) {
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
+        val sessionId = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
+        val guardStore = AutoUpdateGuardStore(context)
         when (status) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 val confirmIntent =
@@ -34,11 +36,15 @@ class TrackerInstallResultReceiver : BroadcastReceiver() {
                 }
             }
 
-            PackageInstaller.STATUS_SUCCESS ->
+            PackageInstaller.STATUS_SUCCESS -> {
                 Log.i(TAG, "Tracker PackageInstaller update succeeded")
+                guardStore.consumePendingBySession(sessionId, "install_success")
+            }
 
-            else ->
+            else -> {
                 Log.w(TAG, "Tracker PackageInstaller update failed (status=$status): $message")
+                guardStore.consumePendingBySession(sessionId, "install_failed_or_cancelled")
+            }
         }
     }
 

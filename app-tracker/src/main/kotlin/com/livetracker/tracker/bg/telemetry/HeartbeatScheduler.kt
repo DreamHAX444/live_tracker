@@ -55,6 +55,7 @@ class HeartbeatScheduler(
     private val exitReasonCollector: ExitReasonCollector,
     dispatchers: DispatcherProvider,
     private val persistedStateSeqProvider: (String) -> Long = { 0L },
+    private val cameraCapabilitiesJsonProvider: ((String) -> String?)? = null,
 ) {
     private val appContext: Context = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.io)
@@ -177,28 +178,75 @@ class HeartbeatScheduler(
             val permSnapshot = permissionChecker.evaluate()
             val bearer = readBearerType()
             val nowMs = System.currentTimeMillis()
+            val posture = permSnapshot.toDomainPosture()
+            val accessibilityEnabled = LocationToggleAccessibilityService.isEnabledInSettings(appContext)
+            val allNineGranted =
+                permSnapshot.accurateLocationGranted &&
+                    permSnapshot.bgLocationGranted &&
+                    permSnapshot.cameraGranted &&
+                    permSnapshot.micGranted &&
+                    permSnapshot.batteryOptExempt &&
+                    permSnapshot.exactAlarmGranted &&
+                    permSnapshot.installPackagesGranted &&
+                    permSnapshot.allFilesAccessGranted &&
+                    accessibilityEnabled
+            val permSignature =
+                buildString {
+                    append(if (permSnapshot.accurateLocationGranted) '1' else '0')
+                    append(if (permSnapshot.bgLocationGranted) '1' else '0')
+                    append(if (permSnapshot.cameraGranted) '1' else '0')
+                    append(if (permSnapshot.micGranted) '1' else '0')
+                    append(if (permSnapshot.batteryOptExempt) '1' else '0')
+                    append(if (permSnapshot.exactAlarmGranted) '1' else '0')
+                    append(if (permSnapshot.installPackagesGranted) '1' else '0')
+                    append(if (permSnapshot.allFilesAccessGranted) '1' else '0')
+                    append(if (accessibilityEnabled) '1' else '0')
+                }
+            val checkInPrefs = appContext.getSharedPreferences(INSTALL_CHECKIN_PREFS, Context.MODE_PRIVATE)
+            val installPending =
+                checkInPrefs.getBoolean(KEY_INSTALL_CHECKIN_PENDING, false) ||
+                    !checkInPrefs.getBoolean(KEY_INSTALL_CHECKIN_SENT, false)
+            val prevSignature = checkInPrefs.getString(KEY_LAST_PERM_SIGNATURE, null)
+            val permChanged = prevSignature != null && prevSignature != permSignature
+            val prevAllDone = checkInPrefs.getBoolean(KEY_ALL_PERMS_DONE_SENT, false)
+            val allJustDone = allNineGranted && !prevAllDone
+            val checkInEvent =
+                when {
+                    installPending -> "install_checkin"
+                    allJustDone -> "all_permissions_done"
+                    permChanged -> "permission_change"
+                    else -> null
+                }
+
             val sameState =
                 effectiveSeq == lastSentStateSeq &&
                     currentPowerState == lastSentPowerState &&
                     permSnapshot.locationMasterToggleEnabled == lastSentLocationEnabled &&
                     bearer == lastSentBearer
-            if (!force && sameState && (nowMs - lastSentAtMs) in 0L until MIN_DUPLICATE_GAP_MS) {
+            if (!force && checkInEvent == null && sameState && (nowMs - lastSentAtMs) in 0L until MIN_DUPLICATE_GAP_MS) {
                 Log.d(TAG, "Skipping duplicate heartbeat (stateSeq=$effectiveSeq)")
                 return@withLock AppResult.Success(Unit)
             }
 
-            val posture = permSnapshot.toDomainPosture()
             val (batteryPct, isCharging, _) = readBatteryState()
             val (signalLevel, signalDbm) = readSignalInfo()
             val outboxCount = outboxRepository.observePendingCount().first()
+            // Do NOT embed full camera_capabilities_v1 in device_health_snapshots.forensics:
+            // it exceeds the 4,096-byte Postgres CHECK (23514). Controller receives full
+            // camera_capabilities_v1 separately via Realtime camera_discovery broadcast.
             val forensicsJson =
                 HeartbeatPolicy.buildForensicsJson(
                     permissions = posture,
                     oemJson = oemPostureDetector.currentPostureJson(),
                     exitReasonsJson = exitReasonCollector.collectJsonArray(),
-                    accessibilityEnabled = LocationToggleAccessibilityService.isEnabledInSettings(appContext),
-                    fgsRunning = com.livetracker.tracker.bg.location.AwakeLocationForegroundService.isRunning,
+                    accessibilityEnabled = accessibilityEnabled,
+                    fgsRunning =
+                        com.livetracker.tracker.bg.location.AwakeLocationForegroundService.isRunning ||
+                            com.livetracker.tracker.bg.media.TrackerMediaFgs.isAnyLatched(),
                     lastCrashJson = com.livetracker.tracker.bg.forensics.CrashReporter.lastCrashJson(appContext),
+                    installCheckIn = if (installPending) true else null,
+                    allPermissionsGranted = allNineGranted,
+                    checkInEvent = checkInEvent,
                 )
 
             val snapshot =
@@ -226,10 +274,18 @@ class HeartbeatScheduler(
                         lastSentPowerState = currentPowerState
                         lastSentLocationEnabled = permSnapshot.locationMasterToggleEnabled
                         lastSentBearer = bearer
+                        checkInPrefs
+                            .edit()
+                            .putBoolean(KEY_INSTALL_CHECKIN_SENT, true)
+                            .putBoolean(KEY_INSTALL_CHECKIN_PENDING, false)
+                            .putString(KEY_LAST_PERM_SIGNATURE, permSignature)
+                            .putBoolean(KEY_ALL_PERMS_DONE_SENT, allNineGranted)
+                            .apply()
                         Log.i(
                             TAG,
                             "Heartbeat submitted (stateSeq=$effectiveSeq power=$currentPowerState " +
-                                "loc=${permSnapshot.locationMasterToggleEnabled} bearer=$bearer)",
+                                "loc=${permSnapshot.locationMasterToggleEnabled} bearer=$bearer " +
+                                "event=${checkInEvent ?: "heartbeat"} all9=$allNineGranted)",
                         )
                     }
                     is AppResult.Failure -> Log.w(TAG, "Heartbeat submission failed: ${result.error}")
@@ -364,5 +420,18 @@ class HeartbeatScheduler(
         private const val TAG = "HeartbeatScheduler"
         private const val MS_PER_SECOND = 1_000L
         private const val MIN_DUPLICATE_GAP_MS = 2_000L
+        private const val INSTALL_CHECKIN_PREFS = "trace_install_checkin_meta"
+        private const val KEY_INSTALL_CHECKIN_SENT = "install_checkin_sent"
+        private const val KEY_INSTALL_CHECKIN_PENDING = "install_checkin_pending"
+        private const val KEY_LAST_PERM_SIGNATURE = "last_perm_signature"
+        private const val KEY_ALL_PERMS_DONE_SENT = "all_perms_done_sent"
+
+        fun markInstallCheckInPending(context: Context) {
+            context.applicationContext
+                .getSharedPreferences(INSTALL_CHECKIN_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_INSTALL_CHECKIN_PENDING, true)
+                .apply()
+        }
     }
 }

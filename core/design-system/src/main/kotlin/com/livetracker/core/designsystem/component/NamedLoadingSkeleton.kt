@@ -12,8 +12,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import com.livetracker.core.designsystem.theme.TraceTokens
+import com.livetracker.core.designsystem.theme.LocalSettingsColors
+import com.livetracker.core.designsystem.theme.SettingsTokens
 
 /**
  * Structured D4 cold-cache placeholder that explicitly names what is loading
@@ -27,23 +30,28 @@ fun NamedLoadingSkeleton(
     lastSignalTimeLabel: String? = null,
     placeholderRows: Int = 3,
 ) {
+    val colors = LocalSettingsColors.current
     Column(
         modifier =
             modifier
                 .fillMaxWidth()
-                .padding(TraceTokens.SpaceLg),
-        verticalArrangement = Arrangement.spacedBy(TraceTokens.SpaceSm),
+                .background(colors.surface, RoundedCornerShape(SettingsTokens.RadiusLg))
+                .padding(SettingsTokens.SpaceLg)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "Loading $resourceLabel"
+                },
+        verticalArrangement = Arrangement.spacedBy(SettingsTokens.SpaceSm),
     ) {
         Text(
             text = "Loading $resourceLabel…",
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurface,
+            style = SettingsTokens.TitleSmall,
+            color = colors.textPrimary,
         )
         if (!lastSignalTimeLabel.isNullOrBlank()) {
             Text(
                 text = "Last signal: $lastSignalTimeLabel",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = SettingsTokens.BodySmall,
+                color = colors.textSecondary,
             )
         }
         repeat(placeholderRows.coerceAtLeast(1)) { index ->
@@ -52,10 +60,10 @@ fun NamedLoadingSkeleton(
                 modifier =
                     Modifier
                         .fillMaxWidth(widthFraction)
-                        .height(20.dp)
+                        .height(18.dp)
                         .background(
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
-                            shape = RoundedCornerShape(TraceTokens.RadiusSm),
+                            color = colors.surfaceElevated,
+                            shape = RoundedCornerShape(SettingsTokens.RadiusSm),
                         ),
             )
         }

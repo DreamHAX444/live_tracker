@@ -2,6 +2,11 @@
 
 package com.livetracker.feature.map
 
+import com.livetracker.core.designsystem.component.TraceScreenScaffold
+import com.livetracker.core.designsystem.theme.AppThemeMode
+import com.livetracker.core.designsystem.theme.LocalSettingsColors
+import com.livetracker.core.designsystem.theme.SettingsTokens
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -88,83 +93,47 @@ internal fun SettingsScaffold(
     val colors = LocalSettingsColors.current
     BackHandler(onBack = onBack)
 
-    Column(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .background(colors.background)
-                .statusBarsPadding(),
-    ) {
-        // Minimal shared top bar
-        Row(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .height(56.dp)
-                    .padding(horizontal = SettingsTokens.SpaceSm),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier =
-                    Modifier
-                        .size(SettingsTokens.MinTouchTarget)
-                        .clip(CircleShape)
-                        .clickable(onClick = onBack),
-            ) {
-                Icon(
-                    imageVector = HomeIcons.ChevronLeft,
-                    contentDescription = "Back",
-                    tint = colors.textPrimary,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-            Spacer(modifier = Modifier.width(SettingsTokens.SpaceXs))
-            Text(
-                text = title,
-                color = colors.textPrimary,
-                style = SettingsTokens.TitleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+    TraceScreenScaffold(
+        title = title,
+        onBack = onBack,
+        backIcon = {
+            Icon(
+                imageVector = HomeIcons.ChevronLeft,
+                contentDescription = null,
+                tint = colors.textPrimary,
+                modifier = Modifier.size(22.dp),
             )
-            trailingAction?.invoke()
-        }
-        HorizontalDivider(color = colors.divider)
-
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            content()
-        }
-
-        // Settings-local owner-only bottom bar (NEVER on map; hidden when only 1 tab exists for normal user).
-        if (showBottomBar && isOwner) {
-            HorizontalDivider(color = colors.divider)
-            Row(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .background(colors.surface)
-                        .navigationBarsPadding()
-                        .padding(horizontal = SettingsTokens.SpaceLg, vertical = SettingsTokens.SpaceSm),
-                horizontalArrangement = Arrangement.spacedBy(SettingsTokens.SpaceMd),
-            ) {
-                SettingsBottomTab(
-                    label = "Profile",
-                    selected = activeRoute == ControllerRoute.Profile,
-                    onClick = { onSelectTab(ControllerRoute.Profile) },
-                    modifier = Modifier.weight(1f),
-                )
-                SettingsBottomTab(
-                    label = "Users",
-                    selected = activeRoute == ControllerRoute.Users || activeRoute is ControllerRoute.UserDetails,
-                    onClick = { onSelectTab(ControllerRoute.Users) },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        } else {
-            Spacer(modifier = Modifier.navigationBarsPadding())
-        }
-    }
+        },
+        trailingAction = trailingAction,
+        bottomBar =
+            if (showBottomBar && isOwner) {
+                {
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = SettingsTokens.SpaceLg, vertical = SettingsTokens.SpaceSm),
+                        horizontalArrangement = Arrangement.spacedBy(SettingsTokens.SpaceMd),
+                    ) {
+                        SettingsBottomTab(
+                            label = "Profile",
+                            selected = activeRoute == ControllerRoute.Profile,
+                            onClick = { onSelectTab(ControllerRoute.Profile) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        SettingsBottomTab(
+                            label = "Users",
+                            selected = activeRoute == ControllerRoute.Users || activeRoute is ControllerRoute.UserDetails,
+                            onClick = { onSelectTab(ControllerRoute.Users) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            } else {
+                null
+            },
+        content = content,
+    )
 }
 
 @Suppress("FunctionNaming")
@@ -178,19 +147,28 @@ private fun SettingsBottomTab(
     val colors = LocalSettingsColors.current
     Surface(
         shape = RoundedCornerShape(SettingsTokens.RadiusPill),
-        color = if (selected) colors.accent else Color.Transparent,
-        border = if (colors.isPitchBlack && !selected) BorderStroke(SettingsTokens.HairlineWidth, colors.hairlineBorder) else null,
+        color = if (selected) colors.accent else colors.surfaceElevated,
+        border =
+            if (selected) {
+                null
+            } else {
+                BorderStroke(SettingsTokens.HairlineWidth, colors.hairlineBorder)
+            },
         modifier =
             modifier
                 .heightIn(min = SettingsTokens.MinTouchTarget)
                 .clip(RoundedCornerShape(SettingsTokens.RadiusPill))
                 .clickable(onClick = onClick),
     ) {
-        Box(contentAlignment = Alignment.Center) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = SettingsTokens.SpaceMd, vertical = SettingsTokens.SpaceSm),
+        ) {
             Text(
                 text = label,
-                color = if (selected) colors.onAccent else colors.textSecondary,
+                color = if (selected) colors.onAccent else colors.textPrimary,
                 style = SettingsTokens.TitleSmall,
+                maxLines = 1,
             )
         }
     }
@@ -425,6 +403,23 @@ internal fun ProfileScreen(
                             )
                     }
                 }
+            }
+
+            Spacer(modifier = Modifier.height(SettingsTokens.SpaceXs))
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = SettingsTokens.SpaceXs),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = "Theme and lock PIN are stored locally on this controller only.",
+                    color = colors.textTertiary,
+                    style = SettingsTokens.BodySmall,
+                )
+                Text(
+                    text = "Trace Controller · ${uiState.appVersionLabel}",
+                    color = colors.textTertiary,
+                    style = SettingsTokens.BodySmall,
+                )
             }
         }
     }
